@@ -1,0 +1,19 @@
+# Secrets - never commit
+*.key
+*.pem
+*.token
+.jellyfin_api_key
+.tv_token
+
+# State & logs
+*-state.json
+dining-frame-loop.log
+*.log
+__pycache__/
+
+# Temp / runtime
+/tmp/
+/home/
+
+# Repo-internal
+/homeauto.bak/
