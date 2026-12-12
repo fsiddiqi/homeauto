@@ -5,14 +5,26 @@
 TV_MAC="c0:48:e6:be:03:08"
 TV_IP_FALLBACK="192.168.68.82"
 TV_TOKEN_FILE_DEFAULT="$HOME/.tv_token"
+TV_STATE_FILE_DEFAULT="$HOME/.tv_power_state"
 
 log() {
   echo "$(date '+%Y-%m-%d %H:%M:%S') [tv] $*"
 }
 
+state_file() { echo "${TV_STATE_FILE:-$TV_STATE_FILE_DEFAULT}"; }
+
+get_tv_state() {
+  local f; f="$(state_file)"
+  if [ -r "$f" ]; then tr -d '[:space:]' < "$f" 2>/dev/null || true; fi
+}
+
+set_tv_state() {
+  local s="$1" f; f="$(state_file)"
+  printf '%s\n' "$s" > "$f" 2>/dev/null || true
+}
+
 curl_code() {
-  local url="$1"
-  local max_time="${2:-2}"
+  local url="$1" max_time="${2:-2}"
   curl -s -m "$max_time" -o /dev/null "$url" >/dev/null 2>/dev/null
   echo $?
 }
@@ -54,15 +66,11 @@ tv_api_reachable() {
   port_reachable "$ip" 8001 || port_reachable "$ip" 8002
 }
 
-tv_appears_on() {
-  # Back-compat name; actually means API reachable.
-  tv_api_reachable "$1"
-}
+tv_appears_on() { tv_api_reachable "$1"; }
 
 send_key_once_with_retries() {
   # Retry ONLY on transport failure. Never resend after successful delivery.
-  local ip="$1" key="$2" attempts="${3:-15}" delay_s="${4:-2}"
-  local i code
+  local ip="$1" key="$2" attempts="${3:-15}" delay_s="${4:-2}" i code
   for i in $(seq 1 "$attempts"); do
     curl -s -m 3 -o /dev/null "http://$ip:8060/keypress/$key" >/dev/null 2>/dev/null
     code=$?
@@ -71,7 +79,7 @@ send_key_once_with_retries() {
       return 0
     fi
     log "key $key not delivered to $ip via HTTP 8060 (attempt $i/$attempts, exit=$code)"
-    if [ "$i" -lt "$attempts" ]; then sleep "$delay_s"; fi
+    [ "$i" -lt "$attempts" ] && sleep "$delay_s"
   done
   return 1
 }
@@ -124,32 +132,15 @@ send_key_reliable() {
   # Prefer WS 8002 (works when 8060 is flaky). Fall back to HTTP 8060.
   # Never send a second command after a successful delivery.
   local ip="$1" key="$2" http_attempts="${3:-15}" http_delay="${4:-2}"
-  if send_key_ws_once "$ip" "$key"; then
-    return 0
-  fi
+  if send_key_ws_once "$ip" "$key"; then return 0; fi
   log "Falling back to HTTP 8060 for $key..."
   send_key_once_with_retries "$ip" "$key" "$http_attempts" "$http_delay"
 }
 
-send_power_on() {
-  # Discrete ON first (avoids toggle inversion when API stays reachable while screen is off).
+send_power_toggle() {
+  # This Samsung model's reliable observed power command is KEY_POWER toggle.
   local ip="$1"
-  if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
-    return 0
-  fi
-  log "WARN: KEY_POWERON not delivered; falling back to KEY_POWER toggle"
   send_key_reliable "$ip" "KEY_POWER" 10 2
-}
-
-send_power_off() {
-  # On this model KEY_POWEROFF was observed unreliable; KEY_POWER toggle is proven.
-  # Use toggle once. Caller must verify state.
-  local ip="$1"
-  if send_key_reliable "$ip" "KEY_POWER" 10 2; then
-    return 0
-  fi
-  log "WARN: KEY_POWER toggle not delivered; trying KEY_POWEROFF as last resort"
-  send_key_reliable "$ip" "KEY_POWEROFF" 5 2
 }
 
 wake_tv() {
