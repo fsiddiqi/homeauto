@@ -23,8 +23,7 @@ if ! tv_api_reachable "$TV_IP"; then
   exit 1
 fi
 
-# Give UI time to settle after power-on
-sleep 5
+sleep 3
 
 launch_youtube_ws_app() {
   local ip="$1"
@@ -32,7 +31,7 @@ launch_youtube_ws_app() {
   [ -r "$token_file" ] || token_file="/home/fs/homeauto/.tv_token"
   [ -r "$token_file" ] || return 1
   python3 - "$ip" "$token_file" << "PY" >/dev/null 2>/dev/null
-import base64, json, ssl, sys
+import base64, json, ssl, sys, time
 ip, token_file = sys.argv[1], sys.argv[2]
 token = open(token_file).read().strip()
 if not token:
@@ -41,16 +40,24 @@ import websocket
 name = base64.b64encode(b"homeauto").decode()
 url = f"wss://{ip}:8002/api/v2/channels/samsung.remote.control?name={name}&token={token}"
 ws = websocket.create_connection(url, timeout=5, sslopt={"cert_reqs": ssl.CERT_NONE})
-try:
-    ws.settimeout(2); ws.recv()
-except Exception:
-    pass
-payload = {"method":"ms.channel.emit","params":{"event":"ed.apps.launch","to":"host","data":{"action_type":"DEEP_LINK","appId":"111299001912"}}}
-ws.send(json.dumps(payload))
-try:
-    ws.settimeout(2); ws.recv()
-except Exception:
-    pass
+def recv():
+    try:
+        ws.settimeout(2); ws.recv()
+    except Exception:
+        pass
+def send(payload):
+    ws.send(json.dumps(payload)); recv()
+recv()
+# Leave random app / ambiguous state, then go home, then launch YouTube.
+send({"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_EXIT","Option":"false","TypeOfRemote":"SendRemoteKey"}})
+time.sleep(1)
+send({"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_HOME","Option":"false","TypeOfRemote":"SendRemoteKey"}})
+time.sleep(2)
+send({"method":"ms.channel.emit","params":{"event":"ed.apps.launch","to":"host","data":{"action_type":"DEEP_LINK","appId":"111299001912"}}})
+time.sleep(15)
+send({"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_ENTER","Option":"false","TypeOfRemote":"SendRemoteKey"}})
+time.sleep(3)
+send({"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":"KEY_ENTER","Option":"false","TypeOfRemote":"SendRemoteKey"}})
 try: ws.close()
 except Exception: pass
 PY
@@ -69,35 +76,22 @@ send_key() {
   return 1
 }
 
-# 1) Try to get to a known state (HOME), then launch YouTube.
-send_key "$TV_IP" "KEY_HOME" 3 1 || true
-sleep 2
-
+# Preferred: one WS session does EXIT->HOME->YouTube launch->ENTER->ENTER
 if launch_youtube_ws_app "$TV_IP"; then
-  log "YouTube: app launch sent via WS 8002 (111299001912)"
-else
-  log "YouTube: WS app launch failed; trying key launch"
-  send_key "$TV_IP" "KEY_YOUTUBE" 8 2 || send_key "$TV_IP" "YouTube" 8 2 || {
-    log "YouTube: ERROR could not launch app"
-    exit 1
-  }
-fi
-
-# 2) Profile picker / prompt handling: wait, then ENTER once. Retry once if needed.
-sleep 15
-if send_key "$TV_IP" "KEY_ENTER" 8 2; then
-  log "YouTube: ENTER sent once (profile picker attempt 1)"
-else
-  log "YouTube: WARN could not send ENTER (attempt 1)"
-fi
-
-# Optional second attempt (helps if UI was slow). Still limited to 2 total ENTERs.
-sleep 5
-if send_key "$TV_IP" "KEY_ENTER" 3 1; then
-  log "YouTube: ENTER sent (attempt 2)"
-  log "YouTube: SUCCESS launch sequence completed"
+  log "YouTube: WS sequence completed (EXIT/HOME/launch/ENTERx2)"
   exit 0
 fi
 
-log "YouTube: SUCCESS/partial (launch sent; ENTER may not have been delivered twice)"
+# Fallback path
+log "YouTube: WS session sequence failed; falling back to stepwise commands"
+send_key "$TV_IP" "KEY_EXIT" 3 1 || true
+sleep 1
+send_key "$TV_IP" "KEY_HOME" 3 1 || true
+sleep 2
+send_key "$TV_IP" "KEY_YOUTUBE" 8 2 || send_key "$TV_IP" "YouTube" 8 2 || true
+sleep 15
+send_key "$TV_IP" "KEY_ENTER" 8 2 || true
+sleep 3
+send_key "$TV_IP" "KEY_ENTER" 3 1 || true
+log "YouTube: fallback sequence finished (best effort)"
 exit 0
