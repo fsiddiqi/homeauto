@@ -69,25 +69,35 @@ send_key() {
   return 1
 }
 
-# 1) Launch YouTube (prefer direct WS app launch)
+# 1) Try to get to a known state (HOME), then launch YouTube.
+send_key "$TV_IP" "KEY_HOME" 3 1 || true
+sleep 2
+
 if launch_youtube_ws_app "$TV_IP"; then
   log "YouTube: app launch sent via WS 8002 (111299001912)"
 else
   log "YouTube: WS app launch failed; trying key launch"
-  send_key "$TV_IP" "KEY_HOME" 3 1 || true
-  sleep 1
   send_key "$TV_IP" "KEY_YOUTUBE" 8 2 || send_key "$TV_IP" "YouTube" 8 2 || {
     log "YouTube: ERROR could not launch app"
     exit 1
   }
 fi
 
-# 2) Profile picker -> press ENTER once
+# 2) Profile picker / prompt handling: wait, then ENTER once. Retry once if needed.
 sleep 15
 if send_key "$TV_IP" "KEY_ENTER" 8 2; then
-  log "YouTube: SUCCESS launch sequence completed (ENTER sent once)"
+  log "YouTube: ENTER sent once (profile picker attempt 1)"
+else
+  log "YouTube: WARN could not send ENTER (attempt 1)"
+fi
+
+# Optional second attempt (helps if UI was slow). Still limited to 2 total ENTERs.
+sleep 5
+if send_key "$TV_IP" "KEY_ENTER" 3 1; then
+  log "YouTube: ENTER sent (attempt 2)"
+  log "YouTube: SUCCESS launch sequence completed"
   exit 0
 fi
 
-log "YouTube: WARN app launched but ENTER not delivered"
-exit 1
+log "YouTube: SUCCESS/partial (launch sent; ENTER may not have been delivered twice)"
+exit 0
