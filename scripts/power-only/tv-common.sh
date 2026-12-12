@@ -56,19 +56,16 @@ port_reachable() {
   is_reachable_code "$code"
 }
 
-tv_appears_on() {
+tv_api_reachable() {
+  # NOTE: On this Samsung model, API ports can remain reachable while screen is off.
+  # Treat as "API reachable", not definitive "screen on".
   local ip="$1"
   port_reachable "$ip" 8001 || port_reachable "$ip" 8002
 }
 
-send_key_http_once() {
-  local ip="$1" key="$2" code
-  curl -s -m 3 -o /dev/null "http://$ip:8060/keypress/$key" >/dev/null 2>/dev/null
-  code=$?
-  if is_reachable_code "$code"; then
-    return 0
-  fi
-  return 1
+tv_appears_on() {
+  # Back-compat name; actually means API reachable.
+  tv_api_reachable "$1"
 }
 
 send_key_once_with_retries() {
@@ -91,7 +88,7 @@ send_key_once_with_retries() {
 }
 
 send_key_ws_once() {
-  # Single WS attempt. No retry to avoid accidental double-toggle.
+  # Single WS attempt. No retry to avoid accidental double-toggle/double-send.
   local ip="$1" key="$2"
   local token_file="${TV_TOKEN_FILE:-$TV_TOKEN_FILE_DEFAULT}"
   [ -r "$token_file" ] || token_file="/home/fs/homeauto/.tv_token"
@@ -150,15 +147,35 @@ PY
   return 1
 }
 
-send_key_power_reliable() {
+send_key_reliable() {
   # Prefer WS 8002 (works when 8060 is flaky). Fall back to HTTP 8060.
-  # Never send a second toggle after a successful delivery.
-  local ip="$1" key="$2"
+  # Never send a second command after a successful delivery.
+  local ip="$1" key="$2" http_attempts="${3:-15}" http_delay="${4:-2}"
   if send_key_ws_once "$ip" "$key"; then
     return 0
   fi
   log "Falling back to HTTP 8060 for $key..."
-  send_key_once_with_retries "$ip" "$key" 15 2
+  send_key_once_with_retries "$ip" "$key" "$http_attempts" "$http_delay"
+}
+
+send_power_on() {
+  # Discrete ON first (avoids toggle inversion when API stays reachable while screen is off).
+  local ip="$1"
+  if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
+    return 0
+  fi
+  log "WARN: KEY_POWERON not delivered; falling back to KEY_POWER toggle"
+  send_key_reliable "$ip" "KEY_POWER" 10 2
+}
+
+send_power_off() {
+  # Discrete OFF first (avoids toggle inversion when API stays reachable).
+  local ip="$1"
+  if send_key_reliable "$ip" "KEY_POWEROFF" 10 2; then
+    return 0
+  fi
+  log "WARN: KEY_POWEROFF not delivered; falling back to KEY_POWER toggle"
+  send_key_reliable "$ip" "KEY_POWER" 10 2
 }
 
 wake_tv() {
