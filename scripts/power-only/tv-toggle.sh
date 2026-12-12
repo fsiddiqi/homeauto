@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
 # Office Samsung TV: send one KEY_POWER toggle (reliable on this model)
+# Usage:
+#   tv-toggle.sh                 # manual: always toggle
+#   tv-toggle.sh on|off ensure   # cron/idempotent: toggle only if state != desired
+#   tv-toggle.sh on|off force    # always toggle, but record desired state
 set -u
 BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$BASE_DIR/tv-common.sh"
 
-DESIRED="${1:-}"   # on|off|"" (optional, for state file only)
-FORCE="${2:-0}"    # 1 to bypass state guard
+DESIRED="${1:-}"   # on|off|"" 
+MODE="${2:-force}" # force|ensure (default force = always toggle)
 
 TV_IP="$(resolve_tv_ip)"
 STATE="$(get_tv_state)"
-log "Target TV IP resolved: $TV_IP (MAC: $TV_MAC, last_state=${STATE:-unknown}, desired=${DESIRED:-toggle}, force=$FORCE)"
+log "Target TV IP resolved: $TV_IP (MAC: $TV_MAC, last_state=${STATE:-unknown}, desired=${DESIRED:-toggle}, mode=$MODE)"
 
-if [ "$FORCE" != "1" ]; then
+if [ "$MODE" = "ensure" ]; then
   if [ "$DESIRED" = "on" ] && [ "$STATE" = "on" ] && tv_api_reachable "$TV_IP"; then
     log "State says ON and API reachable; no action."
     exit 0
