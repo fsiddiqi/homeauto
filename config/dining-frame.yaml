@@ -1,0 +1,14 @@
+enabled: true
+run_time: 16:00
+roku_ip: 192.168.68.59
+roku_jellyfin_channel_id: 592369
+jellyfin_url: http://127.0.0.1:8096
+jellyfin_api_key_file: /home/fs/homeauto/.jellyfin_api_key
+jellyfin_user_id: fcf5450bc1eb42ac9624dddf5e3556c6
+include_item_types: [Movie, Video, Episode]
+include_extensions: [mp4, m4v]
+exclude_path_contains: [SafaSaeed]
+max_duration_minutes: 15
+avoid_recent: 10
+turn_on_tv: true
+volume: 0

@@ -41,13 +41,15 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 fs@192.168.68.109 '...'
 - Birthday scripts/data live in `/home/fs/homeauto/` on this server (cron must run on this server).
 - HA REST/webhook available on localhost (`http://127.0.0.1:8123`); host scripts can call local webhooks (no token needed for local webhooks).
 
-### Known working office-TV building block (VERIFIED)
-- Scripts (moved): `/home/fs/homeauto/tv-on.sh`, `tv-off.sh`, `tv-birthday.sh`, `tv-key.sh`, `tv_ws.py`, `wake-tv.sh` (no symlinks; cron points to `/home/fs/homeauto/`).
-- TV: Samsung Tizen, IP `192.168.68.82`, HA/device name `opencode-server` / `office_tv_un43nu6900`.
-- **Playback direction (current, working):** Samsung direct YouTube deep-link via `/home/fs/homeauto/tv_ws.py` (`YOUTUBE_APP_ID=111299001912`, token `/home/fs/homeauto/.tv_token`) + single `KEY_ENTER` after 12s (profile picker). Extra ENTERs were found to pause/navigate video, so only one is sent.
-- **Cast note:** `media_player.office_tv` (cast) was stale/unavailable in HA and was deleted; `media_player.office_tv_un43nu6900` (Samsung) is the active entity. HA cast webhook/script remains in package as optional future path if a valid Cast target is added.
-- Current `tv-on.sh` behavior: random next video from hardcoded `VIDEOS[]`, index persisted in `/home/fs/homeauto/.tv_video_index` (daily-use behavior; do not break).
-- Token/secret: `/home/fs/homeauto/.tv_token` (host-only; do not commit).
+### Known working office-TV building block (VERIFIED / updated 2026-12-10)
+- **Scope:** office Samsung TV only (`192.168.68.82`, MAC `c0:48:e6:be:03:08`, HA name `office_tv_un43nu6900`). Do **not** mix with Dining Room Frame (Roku).
+- Scripts (server): `/home/fs/homeauto/scripts/tv-on.sh`, `/home/fs/homeauto/scripts/tv-off.sh`, `/home/fs/homeauto/scripts/birthday-morning.sh`. Cron points to `/home/fs/homeauto/scripts/...`.
+- **Control method (current):** Samsung HTTP remote endpoint on port `8060` (`/keypress/YouTube`, `/keypress/KEY_ENTER`, `/keypress/KEY_POWER`). Reachability checks use ports `8001`/`8002` (curl exit `52` / empty reply is treated as reachable).
+- **YouTube/profile-picker sequence:** launch `YouTube` keypress, wait ~15s for profile picker, then send **ONE** `KEY_ENTER` (user-confirmed OK/ENTER passes picker). Do **not** send extra ENTERs after playback starts.
+- **Flakiness observed:** port `8060` can intermittently refuse connections while `8001/8002` still respond. Scripts retry key delivery on transport failure but never resend after a successful delivery (important for KEY_POWER toggle / ENTER).
+- **WOL:** Python magic-packet fallback (broadcast + subnet broadcast) if `etherwake` is unavailable; fixed missing-parenthesis bug in fallback.
+- **Token/secret:** `/home/fs/homeauto/.tv_token` exists on server (host-only; do not commit). `tv_ws.py` on server is currently dining-frame/Roku code (name is misleading) — do not treat it as the office-TV Samsung websocket controller.
+- **Cast note:** `media_player.office_tv` (cast) was stale/unavailable in HA and was deleted; `media_player.office_tv_un43nu6900` (Samsung) is the active entity.
 
 ### HA entities/integrations discovered (partial)
 - Media players: `media_player.office_tv_un43nu6900` (samsungtv), `media_player.office_tv`/`bedroom_tv`/`family_room_tv`/`glasses_tv`/`guest_room_tv`/`kitchen_display` (cast).
@@ -158,6 +160,53 @@ Play a random Jellyfin video on the Roku TV named "Dining Room Frame" every day 
 - Should scope stay “any videos at random” across all Jellyfin libraries, or limit to a specific library (e.g. Home Videos and Photos)?
 - Should it skip on certain days/modes (DND/guests/TV already in use)?
 - Want this migrated to HA automation later once Roku/Jellyfin integrations are added to HA?
+
+## Change Log
+- 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
+- 2026-12-10: Added Idea 3 (daily random Jellyfin video on Roku "Dining Room Frame" at 4:00 PM). Built server script+cron; verified Roku ECP + Jellyfin; filtered to mp4/m4v/mov, excluded `SafaSaeed`, max 15 min, muted.
+
+## Handoff Prompt for BigPickle
+Purpose: This spec is handed off to another coding agent (bigpickle) to continue home automation work.
+
+**Current TV Script Status:**
+- `tv-on.sh` — Office Samsung TV wake + YouTube deep-link. Fixed from broken `http://:` URLs to correct `http://192.168.68.82:8002/8001/8060` endpoints. Tested on server: TV already on + YouTube launched confirmed.
+- `tv-off.sh` — Office Samsung TV KEY_POWER toggle. Fixed from broken `http://:` URLs. Tested on server: KEY_POWER sent confirmed.
+- `birthday-morning.sh` — Cron entrypoint: runs TV script, then POSTs HA webhook `birthday_morning`. Gracefully handles webhook failure.
+
+**Critical Handoff Notes:**
+1. **Scripts must be run on the Linux server** (`fs@192.168.68.109`), NOT on the macOS laptop. The Samsung TV at `192.168.68.82` is on the server's local network.
+2. **curl exit code 52 handling**: Scripts treat curl exit code 52 ("Empty reply") as reachable port. This quirk was necessary because port 8002 returns an empty response from the Samsung TV API.
+3. **Real TV MAC address**: `c0:48:e6:be:03:08` (discovered via `arp -n 192.168.68.82` on the server). This replaced the placeholder `BC:BB:BC:BB:BB:BB` in the reconstructed scripts.
+4. **WOL fallback**: Scripts try `etherwake` first, then Python socket fallback if not installed.
+5. **Token**: `/home/fs/homeauto/.tv_token` contains `16298746`; host-only, do not commit.
+6. **YouTube deep-link**: Uses `YOUTUBE_APP_ID=111299001912` + single `KEY_ENTER` after 12s wait (extra ENTERs were found to pause/navigate video, so only one is sent).
+7. **KEY_POWER toggle**: Turns TV off if on, on if off. Script checks port 8002 reachability before sending.
+
+**Files on server** (`fs@192.168.68.109:/home/fs/homeauto/`):
+- `scripts/tv-on.sh` — Office TV wake + YouTube deep-link
+- `scripts/tv-off.sh` — Office TV KEY_POWER off
+- `scripts/birthday-morning.sh` — Cron-friendly entrypoint
+- `tv.log` — TV script output log
+- `.tv_token` — Samsung TV API token (host-only)
+
+**HA integration** (partial):
+- `media_player.office_tv_un43nu6900` (Samsung TV) is the active entity
+- No `samsungtv` integration confirmed in HA config entries yet
+- `configuration.yaml` patched to include packages directory
+
+**To continue work:**
+- Edit `/home/fs/homeauto/birthdays.yaml` for birthday entries
+- Edit `/home/fs/homeauto/dining-frame.yaml` for Roku config
+- Run `0 7 * * * /home/fs/homeauto/birthday-morning.sh` via cron on server
+- Reload HA after `configuration.yaml` changes
+- Test `DRY_RUN=1 BIRTHDAY_TODAY=MM-DD /home/fs/homeauto/birthday-morning.sh`
+
+**Verification already done on server** (2026-12-10):
+- `tv-on.sh` passes `bash -n` syntax check
+- `tv-off.sh` passes `bash -n` syntax check
+- `birthday-morning.sh` passes `bash -n` syntax check
+- `tv-on.sh` confirmed: TV already on + YouTube launched
+- `tv-off.sh` confirmed: KEY_POWER sent
 
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
