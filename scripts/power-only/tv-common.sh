@@ -143,6 +143,82 @@ send_power_toggle() {
   send_key_reliable "$ip" "KEY_POWER" 10 2
 }
 
+tv_power() {
+  # Single consolidated power action for on/off scripts.
+  # - desired: on|off
+  # - API may stay reachable in network standby, so we use a local state file guard.
+  # - ON: prefer discrete KEY_POWERON when API reachable (avoids toggle-off risk), fallback to toggle.
+  # - OFF: use KEY_POWER toggle once (reliable on this TV), but never double-toggle when state already off.
+  local desired="$1" ip="$2" force="${3:-0}" state
+  state="$(get_tv_state)"
+
+  if [ "$force" -eq 0 ]; then
+    if [ "$desired" = "on" ] && [ "$state" = "on" ] && tv_api_reachable "$ip"; then
+      log "State says ON and API reachable; no action."
+      return 0
+    fi
+    if [ "$desired" = "off" ] && [ "$state" = "off" ]; then
+      log "State says OFF; no action (prevents toggle turning TV back on)."
+      return 0
+    fi
+  fi
+
+  if [ "$desired" = "on" ]; then
+    if tv_api_reachable "$ip"; then
+      log "TV API reachable on $ip. Sending KEY_POWERON (discrete) for ON..."
+      if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
+        set_tv_state "on"
+        log "SUCCESS: KEY_POWERON delivered. Marked state=on."
+        return 0
+      fi
+      log "WARN: KEY_POWERON not delivered; falling back to KEY_POWER toggle for ON..."
+      if send_power_toggle "$ip"; then
+        set_tv_state "on"
+        log "SUCCESS: KEY_POWER toggle delivered for ON. Marked state=on."
+        return 0
+      fi
+      return 1
+    fi
+
+    log "TV API not reachable. Sending WOL..."
+    wake_tv
+    local booted=0
+    while [ "$booted" -lt 60 ]; do
+      sleep 3
+      booted=$((booted + 3))
+      ip="$(resolve_tv_ip)"
+      if tv_api_reachable "$ip"; then
+        log "TV API reachable on $ip after ${booted}s. Sending KEY_POWERON (discrete)..."
+        if send_key_reliable "$ip" "KEY_POWERON" 10 2 || send_power_toggle "$ip"; then
+          set_tv_state "on"
+          log "SUCCESS: ON command delivered after ${booted}s. Marked state=on."
+          return 0
+        fi
+      fi
+      if [ "$((booted % 15))" -eq 0 ] && [ "$booted" -lt 60 ]; then
+        log "Still waiting (${booted}s)... sending another WOL packet."
+        wake_tv
+      fi
+    done
+    log "ERROR: TV did not become reachable after 60s."
+    return 1
+  fi
+
+  # desired=off
+  if ! tv_api_reachable "$ip"; then
+    set_tv_state "off"
+    log "TV already off/unreachable on $ip (marked state=off)"
+    return 0
+  fi
+  log "TV API reachable on $ip. Sending KEY_POWER toggle once for OFF..."
+  if send_power_toggle "$ip"; then
+    set_tv_state "off"
+    log "SUCCESS: OFF toggle delivered. Marked state=off (ports may remain reachable in network standby)."
+    return 0
+  fi
+  return 1
+}
+
 wake_tv() {
   local mac="$TV_MAC"
   if command -v etherwake >/dev/null 2>&1; then
