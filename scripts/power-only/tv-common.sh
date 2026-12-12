@@ -23,14 +23,11 @@ is_reachable_code() {
 }
 
 resolve_tv_ip() {
-  # 1) ARP/neigh by MAC
   local ip=""
   ip=$(ip neigh show 2>/dev/null | awk -v mac="$TV_MAC" 'tolower($0) ~ tolower(mac) {print $1; exit}')
   if [ -z "$ip" ]; then
     ip=$(arp -an 2>/dev/null | awk -v mac="$TV_MAC" 'tolower($0) ~ tolower(mac) {gsub(/[()]/,"",$2); print $2; exit}')
   fi
-
-  # 2) Probe candidates (MAC-mapped IP, then neighbor table, then fallback) for Samsung API response
   local cand c1 c2
   for cand in $ip $(ip neigh show 2>/dev/null | awk '/^[0-9]+\./ {print $1}') "$TV_IP_FALLBACK"; do
     [ -n "$cand" ] || continue
@@ -41,13 +38,7 @@ resolve_tv_ip() {
       return 0
     fi
   done
-
-  # 3) last resort: MAC-mapped IP or fallback
-  if [ -n "$ip" ]; then
-    echo "$ip"
-  else
-    echo "$TV_IP_FALLBACK"
-  fi
+  if [ -n "$ip" ]; then echo "$ip"; else echo "$TV_IP_FALLBACK"; fi
 }
 
 port_reachable() {
@@ -80,9 +71,7 @@ send_key_once_with_retries() {
       return 0
     fi
     log "key $key not delivered to $ip via HTTP 8060 (attempt $i/$attempts, exit=$code)"
-    if [ "$i" -lt "$attempts" ]; then
-      sleep "$delay_s"
-    fi
+    if [ "$i" -lt "$attempts" ]; then sleep "$delay_s"; fi
   done
   return 1
 }
@@ -96,7 +85,6 @@ send_key_ws_once() {
     log "WS $key: no token file; cannot use WS control"
     return 1
   fi
-
   if python3 - "$ip" "$key" "$token_file" <<'PY' >/dev/null 2>/dev/null
 import base64, json, ssl, sys
 ip, key, token_file = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -107,42 +95,27 @@ try:
     import websocket  # type: ignore
 except Exception:
     raise SystemExit(3)
-
 name = base64.b64encode(b"homeauto").decode()
 url = f"wss://{ip}:8002/api/v2/channels/samsung.remote.control?name={name}&token={token}"
 ws = websocket.create_connection(url, timeout=5, sslopt={"cert_reqs": ssl.CERT_NONE})
 try:
     ws.settimeout(2)
-    try:
-        ws.recv()
-    except Exception:
-        pass
-    payload = {
-        "method": "ms.remote.control",
-        "params": {
-            "Cmd": "Click",
-            "DataOfCmd": key,
-            "Option": "false",
-            "TypeOfRemote": "SendRemoteKey",
-        },
-    }
+    try: ws.recv()
+    except Exception: pass
+    payload = {"method":"ms.remote.control","params":{"Cmd":"Click","DataOfCmd":key,"Option":"false","TypeOfRemote":"SendRemoteKey"}}
     ws.send(json.dumps(payload))
     try:
-        ws.settimeout(2)
-        ws.recv()
+        ws.settimeout(2); ws.recv()
     except Exception:
         pass
 finally:
-    try:
-        ws.close()
-    except Exception:
-        pass
+    try: ws.close()
+    except Exception: pass
 PY
   then
     log "key $key delivered to $ip via WS 8002"
     return 0
   fi
-
   log "key $key not delivered to $ip via WS 8002"
   return 1
 }
@@ -169,13 +142,14 @@ send_power_on() {
 }
 
 send_power_off() {
-  # Discrete OFF first (avoids toggle inversion when API stays reachable).
+  # On this model KEY_POWEROFF was observed unreliable; KEY_POWER toggle is proven.
+  # Use toggle once. Caller must verify state.
   local ip="$1"
-  if send_key_reliable "$ip" "KEY_POWEROFF" 10 2; then
+  if send_key_reliable "$ip" "KEY_POWER" 10 2; then
     return 0
   fi
-  log "WARN: KEY_POWEROFF not delivered; falling back to KEY_POWER toggle"
-  send_key_reliable "$ip" "KEY_POWER" 10 2
+  log "WARN: KEY_POWER toggle not delivered; trying KEY_POWEROFF as last resort"
+  send_key_reliable "$ip" "KEY_POWEROFF" 5 2
 }
 
 wake_tv() {
@@ -184,7 +158,6 @@ wake_tv() {
     etherwake -i wlan0 "$mac" >/dev/null 2>&1 || etherwake "$mac" >/dev/null 2>&1 || true
     log "WOL sent via etherwake ($mac)"
   fi
-
   TV_WOL_MAC="$mac" python3 - <<'PY' >/dev/null 2>&1 || true
 import os, socket
 mac = os.environ.get("TV_WOL_MAC", "c0:48:e6:be:03:08").replace(":", "").lower()
