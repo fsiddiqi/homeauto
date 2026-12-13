@@ -18,7 +18,7 @@ include_item_types: [Video]
 include_extensions: [mp4, m4v, mov]   # Roku cannot direct-play .dv
 exclude_path_contains: [SafaSaeed]
 max_duration_minutes: 15
-min_duration_seconds: 30          # minimum clip duration; skip shorter
+min_duration_seconds: 6           # minimum clip duration; skip shorter
 avoid_recent: 10
 
 mute: true
