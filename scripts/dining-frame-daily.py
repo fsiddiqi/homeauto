@@ -55,6 +55,27 @@ PLAY, PAUSE, BUFFER, CLOSED = "play", "pause", "buffering", "close"
 ON_MODES = ("PowerOn",)
 OFF_MODES = ("Ready", "DisplayOff", "Headless", "Off")
 
+# The Roku home screen shows up as either the "Roku Dynamic Menu" (type=home)
+# or "Native UI" (id=native-ui, type=appl, ui-location=home).
+HOME_APP_IDS = ("562859", "native-ui")
+
+
+def is_home_app(app):
+    """True for the Roku home screen or a screensaver (i.e. not a real app)."""
+    if not app:
+        return True
+    app_type = (app.get("type") or "").lower()
+    app_id = str(app.get("id") or "")
+    ui_location = (app.get("ui-location") or "").lower()
+    name = (app.get("name") or "").lower()
+    return (
+        app_type == "home"
+        or ui_location == "home"
+        or app_id in HOME_APP_IDS
+        or "screensaver" in app_type
+        or "screensaver" in name
+    )
+
 
 def log(msg):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -464,13 +485,11 @@ def tv_in_use():
     app = active_app()
     if app is None:
         return False, "active app unknown"
-    app_type = (app.get("type") or "").lower()
-    app_name = (app.get("name") or "").lower()
-    if app_type == "home" or "screensaver" in app_type or "screensaver" in app_name:
+    if is_home_app(app):
         return False, "home screen / screensaver"
     if str(app.get("id")) == JELLYFIN_CHANNEL:
         return False, "Jellyfin open but idle"
-    return True, f"{app.get('name')} ({app_type})"
+    return True, f"{app.get('name')} ({app.get('type')})"
 
 
 def launch_item(item):
@@ -501,14 +520,8 @@ def wait_for_start(deadline, timeout=90):
         # means somebody else is using the TV.
         if time.time() - start > 15:
             app = active_app()
-            if app:
-                app_type = (app.get("type") or "").lower()
-                if (
-                    app_type != "home"
-                    and "screensaver" not in app_type
-                    and str(app.get("id")) != JELLYFIN_CHANNEL
-                ):
-                    return "taken_over", st
+            if app and not is_home_app(app) and str(app.get("id")) != JELLYFIN_CHANNEL:
+                return "taken_over", st
         time.sleep(2)
     return "timeout", media_state()
 
@@ -541,10 +554,8 @@ def monitor(deadline):
                     return "tv_off", None
             app = active_app()
             if app:
-                app_type = (app.get("type") or "").lower()
                 away = (
-                    app_type != "home"
-                    and "screensaver" not in app_type
+                    not is_home_app(app)
                     and str(app.get("id")) != JELLYFIN_CHANNEL
                 )
                 if away:
@@ -603,10 +614,7 @@ def still_ours():
     if power_mode() in OFF_MODES:
         return True
     app = active_app()
-    if app is None:
-        return True
-    app_type = (app.get("type") or "").lower()
-    if app_type == "home" or "screensaver" in app_type:
+    if app is None or is_home_app(app):
         return True
     return str(app.get("id")) == JELLYFIN_CHANNEL
 
