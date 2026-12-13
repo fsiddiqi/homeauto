@@ -1,6 +1,6 @@
 # Dining Room Frame (TCL Roku TV) - separate from the office Samsung TV.
 enabled: true
-weekdays_only: true
+weekdays_only: false
 end_time: "18:00"                 # loop ends here; TV is powered off
 
 roku_ip: 192.168.68.59
