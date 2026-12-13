@@ -49,6 +49,11 @@ JELLYFIN_CHANNEL = "592369"
 
 PLAY, PAUSE, BUFFER, CLOSED = "play", "pause", "buffering", "close"
 
+# Roku reports "Ready" normally and "PowerOn" during/after boot; both mean the
+# TV is on. Screen-off standby is "DisplayOff" (sticks may report "Headless").
+ON_MODES = ("Ready", "PowerOn")
+OFF_MODES = ("DisplayOff", "Headless", "Off")
+
 
 def log(msg):
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -339,22 +344,33 @@ def audio_state():
     }
 
 
-def wait_for_power(target, timeout):
+def wait_for_on(timeout):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if power_mode() == target:
+        if power_mode() in ON_MODES:
             return True
         time.sleep(1)
     return False
 
 
-def wait_until_off(timeout):
+def wait_for_off(timeout):
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if power_mode() in ("DisplayOff", "Headless", "Off"):
+        if power_mode() in OFF_MODES:
             return True
         time.sleep(1)
     return False
+
+
+def wait_for_reachable(timeout):
+    """Return the first known power mode (on or off) within timeout."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        mode = power_mode()
+        if mode in ON_MODES or mode in OFF_MODES:
+            return mode
+        time.sleep(1)
+    return "unknown"
 
 
 def send_wol(mac):
@@ -382,23 +398,32 @@ def send_wol(mac):
 def wake_tv(cfg):
     mode = power_mode()
     log(f"power-mode={mode}")
-    if mode == "Ready":
+    if mode in ON_MODES:
         return True
-    log("TV is asleep; sending Wake-on-WLAN magic packet")
+
+    # Screen-off standby but still reachable: the Power key wakes it.
+    if mode in OFF_MODES:
+        log("TV is off but reachable; sending ECP Power")
+        ecp_post("/keypress/Power")
+        if wait_for_on(25):
+            log("TV woke via ECP Power")
+            return True
+
+    # Unreachable (deep standby): magic packet, then Power if it comes back
+    # in screen-off rather than fully on.
+    log("sending Wake-on-WLAN magic packet")
     send_wol(cfg.get("roku_mac"))
-    if wait_for_power("Ready", 35):
+    mode = wait_for_reachable(40)
+    if mode in ON_MODES:
         log("TV woke via WOL")
         return True
-    log("WOL did not wake it; trying ECP PowerOn")
-    ecp_post("/keypress/PowerOn")
-    if wait_for_power("Ready", 15):
-        log("TV woke via ECP PowerOn")
-        return True
-    log("ECP PowerOn failed; trying ECP Power toggle")
-    ecp_post("/keypress/Power")
-    if wait_for_power("Ready", 15):
-        log("TV woke via ECP Power")
-        return True
+    if mode in OFF_MODES:
+        log("TV is reachable but off after WOL; sending ECP Power")
+        ecp_post("/keypress/Power")
+        if wait_for_on(20):
+            log("TV woke via ECP Power")
+            return True
+
     log("could not wake TV")
     return False
 
@@ -498,7 +523,7 @@ def monitor(deadline):
             last_device_check = now
             # Require two consecutive reads so a network blip does not look
             # like the user turning the TV off or switching apps.
-            if power_mode() == "Ready":
+            if power_mode() in ON_MODES:
                 off_checks = 0
             else:
                 off_checks += 1
@@ -575,22 +600,35 @@ def still_ours():
 
 
 def power_off_tv():
-    if power_mode() != "Ready":
+    mode = power_mode()
+    if mode in OFF_MODES:
         log("TV is already off")
         return True
+    if mode not in ON_MODES:
+        log(f"power-mode={mode}; refusing to toggle an unknown state")
+        return False
 
-    log("turning TV off (ECP PowerOff)")
-    status = ecp_post("/keypress/PowerOff")
-    log(f"PowerOff status={status}")
-    if status is not None and 200 <= status < 300 and wait_until_off(20):
-        return True
-    if wait_until_off(1):
+    # A single Power toggle is the only proven command on this TV. Never send
+    # a second one on a timeout/None response: the TV often cuts its network
+    # as it goes to standby, which is success, not failure.
+    log("turning TV off (ECP Power)")
+    status = ecp_post("/keypress/Power")
+    log(f"Power status={status}")
+    if wait_for_off(25):
+        log("TV is off (DisplayOff)")
         return True
 
-    # PowerOff unsupported or ignored: fall back to the toggle exactly once.
-    log("PowerOff did not take; falling back to Power toggle")
+    mode = power_mode()
+    if mode in OFF_MODES:
+        return True
+    if mode not in ON_MODES:
+        log(f"TV unreachable after Power (power-mode={mode}); assuming off")
+        return True
+
+    log("still on after Power; sending Power once more")
     ecp_post("/keypress/Power")
-    if wait_until_off(15):
+    if wait_for_off(20):
+        log("TV is off (DisplayOff)")
         return True
     log("could not confirm TV power off")
     return False
