@@ -19,7 +19,7 @@ This document is the handoff/source-of-truth spec for home automation work in th
   - [Purpose](#purpose-1)
   - [Steps](#steps-1)
   - [Questions to Answer](#questions-to-answer-1)
-- [Idea 3 — Daily Random Jellyfin Video on Dining Room Frame (Roku)](#idea-3--daily-random-jellyfin-video-on-dining-room-frame-roku)
+- [Idea 3 — Weekday Random Jellyfin Home Videos on Dining Room Frame (Roku)](#idea-3--weekday-random-jellyfin-home-videos-on-dining-room-frame-roku)
   - [Purpose](#purpose-2)
   - [Status](#status-1)
   - [Steps](#steps-2)
@@ -131,39 +131,50 @@ On demand, show personal media (home videos/photos) served by Jellyfin on the Li
 - Does the office Samsung TV have the Jellyfin app installed / should it use a different method?
 - Any privacy constraints (guest mode, PIN, avoid showing on certain TVs)?
 
-## Idea 3 — Daily Random Jellyfin Video on Dining Room Frame (Roku)
+## Idea 3 — Weekday Random Jellyfin Home Videos on Dining Room Frame (Roku)
 
 ### Purpose
-Play a random Jellyfin video on the Roku TV named "Dining Room Frame" every day at 4:00 PM (local).
+Play randomly selected Jellyfin home videos on the Roku TV named "Dining Room Frame" on weekday afternoons: wake it at 4:00 PM, keep playing until 6:00 PM, then power the TV off.
+
+This is a separate system from the office TV. It never touches the office Samsung TV.
 
 ### Status
-- **Done:** built and manually tested on server.
-- **Server files (`/home/fs/homeauto/`):**
-  - `dining-frame.yaml` — config (Roku IP/channel, Jellyfin URL/key file/user, scope, mute/volume, avoid_recent).
-  - `dining-frame-daily.py` — picks random Jellyfin video (avoids recent N) and launches Jellyfin on Roku via ECP.
+- **Done (2026-12-12):** rewritten and redeployed.
+- **Device:** TCL 43S405 Roku TV, `192.168.68.59`, WiFi MAC `1c:1e:e3:df:4f:c4`, ECP on port `8060`.
+- **Behaviour:**
+  - Weekdays only (Mon–Fri), `16:00–18:00`.
+  - Wakes via Wake-on-WLAN magic packet, then ECP `PowerOn` / `Power` fallbacks.
+  - Skips the day if the TV is already in use (playing/paused/buffering, or a non-home app in front).
+  - Random videos from the Jellyfin "Home Videos and Photos" library (`parent_id`); `.mp4/.m4v/.mov` only; ≤15 min; excludes paths containing `SafaSaeed`; avoids the last 10 plays.
+  - Muted; plays videos back-to-back until `end_time`.
+  - Backs off immediately if someone pauses >20 s, exits Jellyfin, switches apps, or turns the TV off.
+  - Powers the TV off at `18:00` (ECP `PowerOff`, toggle fallback) only if it still owns the screen.
+  - Single-run lock: `/home/fs/homeauto/.dining-frame.lock`.
+- **Server files:**
+  - `scripts/dining-frame-daily.py` — selection + ECP launch/wake/power/loop logic.
+  - `scripts/dining-frame-now.sh` — manual/cron entrypoint (forwards args).
+  - `config/dining-frame.yaml` — Roku IP/MAC/channel, Jellyfin URL/key file/user, library, filters, mute, end time.
   - `.jellyfin_api_key` — Jellyfin API token (host-only, chmod 600; do not commit).
   - `dining-frame-state.json` — recent-play history (created at runtime).
-- **Verified:** Roku found `Dining room frame` (`192.168.68.59`, TCL 43S405, Roku ECP). Jellyfin app id `592369`. Roku ECP/Jellyfin server both tested OK. Initial random pick was a `.dv` file (Roku didn’t play it); MP4/MOV played successfully on Roku.
-- **Current filters (in `dining-frame.yaml`):** include extensions `mp4,m4v,mov`; exclude paths containing `SafaSaeed`; `max_duration_minutes: 15`; `avoid_recent: 10`; `volume: 0` (mute); power on.
-- **Cron installed (server):** `0 16 * * * /usr/bin/python3 /home/fs/homeauto/dining-frame-daily.py >> /home/fs/homeauto/dining-frame.log 2>&1`
-- **Not done:** HA-native integration (Roku/Jellyfin not configured in HA); no DND/skip rules.
+- **Cron installed (server):** `0 16 * * 1-5 /home/fs/homeauto/scripts/dining-frame-now.sh --loop >> /home/fs/homeauto/dining-frame.log 2>&1`
 
 ### Steps
-1. **Keep config current:** edit `/home/fs/homeauto/dining-frame.yaml` (enabled, library scope, volume, avoid_recent, Roku IP if it changes).
-2. **Roku requirement:** Roku must keep `Settings > System > Advanced system settings > Control by mobile apps > Network access = Permissive/Default` (ECP was “Limited mode” before).
-3. **Jellyfin auth:** script reads `/home/fs/homeauto/.jellyfin_api_key` (X-Emby-Token). Replace if token is revoked.
-4. **Manual test:** `python3 /home/fs/homeauto/dining-frame-daily.py --dry-run` then `python3 /home/fs/homeauto/dining-frame-daily.py`.
-5. **Logs:** `/home/fs/homeauto/dining-frame.log`.
+1. **Keep config current:** edit `config/dining-frame.yaml` (enabled, library, filters, mute, end_time, Roku IP if it changes).
+2. **Roku requirements:** ECP network access must stay permissive (`Settings > System > Advanced system settings > Control by mobile apps > Network access = Permissive`); wake-on-WLAN needs `Settings > System > Power > Fast TV Start` enabled.
+3. **Jellyfin auth:** script reads `/home/fs/homeauto/.jellyfin_api_key` (`X-Emby-Token`). Replace if the token is revoked.
+4. **Manual test:** `scripts/dining-frame-now.sh --dry-run` (selection only), then `scripts/dining-frame-now.sh` (one video), or `--loop` (until 18:00, then off).
+5. **Logs:** `/home/fs/homeauto/dining-frame.log`; recent plays in `dining-frame-state.json`.
 
 ### Questions to Answer
-- Is the launched video actually playing/muted on the Dining Room Frame as expected? (ECP launch returned 200.)
-- Should scope stay “any videos at random” across all Jellyfin libraries, or limit to a specific library (e.g. Home Videos and Photos)?
-- Should it skip on certain days/modes (DND/guests/TV already in use)?
-- Want this migrated to HA automation later once Roku/Jellyfin integrations are added to HA?
+- Does Roku wake-on-WLAN (Fast TV Start) actually wake the TV? The first weekday 16:00 run will confirm.
+- Turn off at 18:00 even if a video is mid-play? (Current behavior: yes.)
+- Skip holidays manually, or add a calendar guard later?
+- Migrate to an HA-native automation later, or keep the server cron?
 
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
 - 2026-12-10: Added Idea 3 (daily random Jellyfin video on Roku "Dining Room Frame" at 4:00 PM). Built server script+cron; verified Roku ECP + Jellyfin; filtered to mp4/m4v/mov, excluded `SafaSaeed`, max 15 min, muted.
+- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`.
 
 ## Handoff Prompt for BigPickle
 Purpose: This spec is handed off to another coding agent (bigpickle) to continue home automation work.
@@ -196,7 +207,8 @@ Purpose: This spec is handed off to another coding agent (bigpickle) to continue
 
 **To continue work:**
 - Edit `/home/fs/homeauto/birthdays.yaml` for birthday entries
-- Edit `/home/fs/homeauto/dining-frame.yaml` for Roku config
+- Edit `/home/fs/homeauto/config/dining-frame.yaml` for Roku config
+- Dining Room Frame runs weekdays via `scripts/dining-frame-now.sh --loop` (16:00–18:00, TV off at 18:00)
 - Run `0 7 * * * /home/fs/homeauto/birthday-morning.sh` via cron on server
 - Reload HA after `configuration.yaml` changes
 - Test `DRY_RUN=1 BIRTHDAY_TODAY=MM-DD /home/fs/homeauto/birthday-morning.sh`
@@ -211,3 +223,4 @@ Purpose: This spec is handed off to another coding agent (bigpickle) to continue
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
 - 2026-12-10: Added Idea 3 (daily random Jellyfin video on Roku "Dining Room Frame" at 4:00 PM). Built server script+cron; verified Roku ECP + Jellyfin; filtered to mp4/m4v/mov, excluded `SafaSaeed`, max 15 min, muted.
+- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`.

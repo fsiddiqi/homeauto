@@ -1,179 +1,806 @@
 #!/usr/bin/env python3
-import json, os, random, sys, time, urllib.request, urllib.parse, datetime
+"""Dining Room Frame: weekday random Jellyfin home videos (4:00-6:00 PM).
 
-CFG = os.environ.get("DINING_FRAME_CONFIG", "/home/fs/homeauto/dining-frame.yaml")
-STATE = os.environ.get("DINING_FRAME_STATE", "/home/fs/homeauto/dining-frame-state.json")
+Scope: the TCL Roku TV named "Dining room frame" only (ECP on port 8060).
+It never touches the office Samsung TV.
+
+Typical use (cron, weekdays):
+    dining-frame-now.sh --loop
+
+Manual:
+    dining-frame-now.sh                 # one random video
+    dining-frame-now.sh --loop          # until end_time (18:00)
+    dining-frame-now.sh --loop --until 17:00
+    dining-frame-now.sh --dry-run
+
+Behaviour:
+  * wakes the TV (Wake-on-WLAN, then ECP power fallbacks) if asleep
+  * skips the day when the TV is already in use (unless --force)
+  * plays random videos from the configured Jellyfin library, back-to-back
+  * mutes the TV
+  * backs off immediately if someone pauses/exits/turns the TV off
+  * powers the TV off when the loop reaches end_time
+"""
+
+import argparse
+import datetime
+import json
+import os
+import random
+import re
+import socket
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+CFG_PATH = (
+    os.environ.get("DINING_FRAME_CONFIG")
+    or "/home/fs/homeauto/config/dining-frame.yaml"
+)
+STATE_PATH = os.environ.get("DINING_FRAME_STATE") or "/home/fs/homeauto/dining-frame-state.json"
+LOCK_PATH = os.environ.get("DINING_FRAME_LOCK") or "/home/fs/homeauto/.dining-frame.lock"
+
+ECP_PORT = 8060
+ROKU_IP = "192.168.68.59"
+JELLYFIN_CHANNEL = "592369"
+
+PLAY, PAUSE, BUFFER, CLOSED = "play", "pause", "buffering", "close"
+
 
 def log(msg):
-    print(datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " [dining-frame] " + msg, flush=True)
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"{now} [dining-frame] {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------
+# Config / state
+# --------------------------------------------------------------------------
+
+def _scalar(text):
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1]
+    low = text.lower()
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if low in ("", "null", "~"):
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    return text
+
+
+def _value(text):
+    text = text.strip()
+    if text.startswith("[") and text.endswith("]"):
+        inner = text[1:-1].strip()
+        return [] if not inner else [_scalar(part) for part in inner.split(",")]
+    return _scalar(text)
+
+
+def _strip_comment(line):
+    out = []
+    quote = None
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = None
+            out.append(char)
+        elif char in "\"'":
+            quote = char
+            out.append(char)
+        elif char == "#" and (index == 0 or line[index - 1].isspace()):
+            break
+        else:
+            out.append(char)
+    return "".join(out)
+
 
 def load_yaml_simple(path):
+    """Minimal fallback parser: flat keys, scalars, inline lists, comments."""
     data = {}
-    for raw in open(path):
-        line = raw.rstrip("\n")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        import re
-        m = re.match(r"^(\S+):\s*(.*)", line)
-        if m:
-            key, val = m.group(1), m.group(2).strip()
-            if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-                val = val[1:-1]
-            data[key] = val
-        else:
-            if line.lower() in ("true", "yes", "on"):
-                data[key] = True
-            elif line.lower() in ("false", "no", "off"):
-                data[key] = False
-            else:
-                try:
-                    data[key] = int(val)
-                except:
-                    try:
-                        data[key] = float(val)
-                    except:
-                        data[key] = val
+    with open(path) as handle:
+        for raw in handle:
+            line = _strip_comment(raw.rstrip("\n"))
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or line[0].isspace():
+                continue
+            if ":" not in line:
+                continue
+            key, val = line.split(":", 1)
+            data[key.strip()] = _value(val)
     return data
 
-def http_post(url, headers=None):
+
+def load_config(path):
     try:
-        req = urllib.request.Request(url, data=b"", headers=headers or {})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return r.status, r.read().decode("utf-8","ignore")[:200]
-    except Exception as e:
-        return None, str(e)[:100]
+        import yaml  # PyYAML is installed on the server
+    except ImportError:
+        return load_yaml_simple(path)
+    with open(path) as handle:
+        return yaml.safe_load(handle) or {}
 
-def http_json(url, headers):
-    status, body = http_post(url, headers)
-    if status == 200:
-        try:
-            return json.loads(body)
-        except:
-            return {}
-    return {}
 
-def jellyfin_headers(api_key):
-    return {"X-Emby-Token": api_key}
+def load_state():
+    if not os.path.exists(STATE_PATH):
+        return {}
+    try:
+        with open(STATE_PATH) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
 
-def pick_random_item(cfg, api_key):
-    base = cfg["jellyfin_url"].rstrip("/")
+
+def save_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w") as handle:
+        json.dump(state, handle, indent=2)
+    os.replace(tmp, STATE_PATH)
+
+
+# --------------------------------------------------------------------------
+# Jellyfin
+# --------------------------------------------------------------------------
+
+def http_json(url, headers, timeout=20):
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
+
+
+def read_api_key(cfg):
+    path = cfg.get("jellyfin_api_key_file") or "/home/fs/homeauto/.jellyfin_api_key"
+    if not os.path.exists(path):
+        log(f"missing Jellyfin API key file: {path}")
+        return None
+    with open(path) as handle:
+        return handle.read().strip()
+
+
+def _ext(item):
+    return (item.get("Path") or "").lower().rsplit(".", 1)[-1]
+
+
+def pick_item(cfg, api_key, exclude_ids):
+    """Pick one filtered random item and remember it in the state file."""
+    base = str(cfg["jellyfin_url"]).rstrip("/")
     params = {
         "Recursive": "true",
         "SortBy": "Random",
-        "Limit": 100,
-        "IncludeItemTypes": ",".join(cfg.get("include_item_types") or ["Movie","Video","Episode"]),
-        "Fields": "Path,RunTimeTicks",
+        "Limit": "100",
+        "IncludeItemTypes": ",".join(
+            str(x) for x in (cfg.get("include_item_types") or ["Video"])
+        ),
+        "Fields": "Path,RunTimeTicks,MediaType",
     }
-    if cfg.get("jellyfin_user_id"): params["userId"] = cfg["jellyfin_user_id"]
-    if cfg.get("parent_id"): params["ParentId"] = cfg["parent_id"]
+    if cfg.get("parent_id"):
+        params["ParentId"] = str(cfg["parent_id"])
+    if cfg.get("jellyfin_user_id"):
+        params["userId"] = str(cfg["jellyfin_user_id"])
+
     url = base + "/Items?" + urllib.parse.urlencode(params)
-    items = (http_json(url, jellyfin_headers(api_key)) or {}).get("Items", [])
-    if not items:
+    try:
+        items = (http_json(url, {"X-Emby-Token": api_key}) or {}).get("Items", [])
+    except Exception as exc:  # network / auth / JSON
+        log(f"Jellyfin query failed: {exc}")
         return None
+
+    if not items:
+        log("Jellyfin returned no items (check parent_id / user id / API key)")
+        return None
+
     exts = [str(x).lower().lstrip(".") for x in (cfg.get("include_extensions") or [])]
     if exts:
-        items = [i for i in items if (i.get("Path") or "").lower().rsplit(".", 1)[-1] in exts] or items
-    excludes = [str(x).lower() for x in (cfg.get("exclude_path_contains") or []) if str(x).strip()]
+        items = [i for i in items if _ext(i) in exts]
+
+    excludes = [
+        str(x).lower()
+        for x in (cfg.get("exclude_path_contains") or [])
+        if str(x).strip()
+    ]
     if excludes:
-        items = [i for i in items if not any(ex in (i.get("Path") or "").lower() for ex in excludes)] or items
+        items = [
+            i
+            for i in items
+            if not any(x in (i.get("Path") or "").lower() for x in excludes)
+        ]
+
     max_min = int(cfg.get("max_duration_minutes") or 0)
     if max_min > 0:
         max_ticks = max_min * 60 * 10_000_000
-        items = [i for i in items if not i.get("RunTimeTicks") or i["RunTimeTicks"] <= max_ticks] or items
-    state = {}
-    if os.path.exists(STATE):
-        try: state = json.load(open(STATE))
-        except: state = {}
+        items = [i for i in items if (i.get("RunTimeTicks") or 0) <= max_ticks]
+
+    items = [i for i in items if i.get("Id") not in exclude_ids]
+
+    if not items:
+        log(
+            "no candidates after filters "
+            f"(extensions={exts or 'any'}, max_minutes={max_min or 'any'}, "
+            f"excluded_paths={excludes or 'none'})"
+        )
+        return None
+
+    state = load_state()
     recent = state.get("recent_ids", [])
     avoid = int(cfg.get("avoid_recent") or 0)
-    fresh = [i for i in items if i.get("Id") not in recent[:avoid]] or items
-    item = random.choice(fresh)
-    recent = ([item.get("Id")] + [x for x in recent if x != item.get("Id")])[:50]
-    state["recent_ids"] = recent
-    state["last_played"] = {"id": item.get("Id"), "name": item.get("Name"), "path": item.get("Path"), "ts": datetime.datetime.now().isoformat()}
-    open(STATE,"w").write(json.dumps(state, indent=2))
+    fresh = [i for i in items if i.get("Id") not in recent[:avoid]]
+    if fresh:
+        items = fresh
+
+    item = random.choice(items)
+    state["recent_ids"] = ([item["Id"]] + [x for x in recent if x != item["Id"]])[:50]
+    state["last_played"] = {
+        "id": item.get("Id"),
+        "name": item.get("Name"),
+        "path": item.get("Path"),
+        "ts": datetime.datetime.now().isoformat(),
+    }
+    save_state(state)
     return item
 
-def roku_player_state(roku_ip):
+
+# --------------------------------------------------------------------------
+# Roku ECP
+# --------------------------------------------------------------------------
+
+def ecp_url(path):
+    return f"http://{ROKU_IP}:{ECP_PORT}{path}"
+
+
+def ecp_get(path, timeout=5):
     try:
-        with urllib.request.urlopen(f"http://{roku_ip}:8060/query/media-player", timeout=5) as r:
-            xml = r.read().decode("utf-8","ignore")
-        import re
-        m = re.search(r"<player[^>]*state=\"([^\"]+)\"", xml)
-        state = m.group(1) if m else "unknown"
-        pos = re.search(r"<position>(\d+) ms</position>", xml)
-        dur = re.search(r"<duration>(\d+) ms</duration>", xml)
-        return {"state": state,
-                "position_ms": int(pos.group(1)) if pos else None,
-                "duration_ms": int(dur.group(1)) if dur else None}
-    except Exception as e:
-        return {"state": "error", "error": str(e)}
+        with urllib.request.urlopen(ecp_url(path), timeout=timeout) as resp:
+            return resp.status, resp.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as exc:
+        return exc.code, ""
+    except Exception as exc:
+        return None, str(exc)[:120]
 
-def roku_launch_jellyfin(cfg, item_id, media_type):
-    roku = (cfg.get("roku_ip") or "").strip()
-    channel_id = cfg.get("roku_jellyfin_channel_id") or "592369"
-    qs = urllib.parse.urlencode({"contentId": item_id, "MediaType": media_type})
-    url = f"http://{roku}:8060/launch/{channel_id}?{qs}"
-    status, _ = http_post(url)
-    log(f"roku launch status={status} channel={channel_id} contentId={item_id}")
 
-def main():
-    cfg = load_yaml_simple(CFG)
-    if not cfg.get("enabled", True) and "--force" not in sys.argv:
-        log("disabled; exit"); return
-    key_path = cfg.get("jellyfin_api_key_file") or "/home/fs/homeauto/.jellyfin_api_key"
-    if not os.path.exists(key_path):
-        log("missing Jellyfin API key file: " + key_path); sys.exit(2)
-    api_key = open(key_path).read().strip()
-    loop = "--loop" in sys.argv
-    dry = "--dry-run" in sys.argv
-    max_items = int(os.environ.get("DINING_FRAME_MAX_ITEMS", "0") or 0)
-    count = 0
-    while True:
-        item = pick_random_item(cfg, api_key)
-        if not item:
-            log("no items found (check filters)"); sys.exit(1)
-        name = item.get("Name"); item_id = item.get("Id"); mtype = item.get("Type","Movie")
-        log(f"selected: {name} ({mtype}, id={item_id})")
-        if dry:
-            log("dry-run; not launching"); return
-        roku_launch_jellyfin(cfg, item_id, mtype)
-        count += 1
-        if not loop:
-            log("done"); return
-        if max_items and count >= max_items:
-            log(f"done (max_items={max_items})"); return
-        started = False
-        for _ in range(30):
-            time.sleep(2)
-            st = roku_player_state((cfg.get("roku_ip") or "").strip())
-            if st.get("state") in ("play","buffering","pause") and (st.get("duration_ms") or 0) > 0:
-                started = True
-                break
-        if not started:
-            log("playback did not start; waiting 30s then continuing")
-            time.sleep(30)
-            continue
-        idle = 0
-        while True:
-            time.sleep(5)
-            st = roku_player_state((cfg.get("roku_ip") or "").strip())
-            state = st.get("state")
-            pos = st.get("position_ms") or 0
-            dur = st.get("duration_ms") or 0
-            if state == "play":
-                idle = 0
-                if dur > 0 and pos >= dur - 2000:
-                    log("clip reached end; launching next")
-                    break
-            elif state in ("close","none","idle","error","unknown"):
-                idle += 1
-                if idle >= 2:
-                    log(f"player state={state}; launching next")
-                    break
-            else:
-                idle = 0
+def ecp_post(path, timeout=5):
+    req = urllib.request.Request(ecp_url(path), data=b"", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception as exc:
+        return None
+
+
+def get_xml(path):
+    status, body = ecp_get(path)
+    if status is None or status >= 400 or not body.strip():
+        return None
+    try:
+        return ET.fromstring(body)
+    except ET.ParseError:
+        return None
+
+
+def _ms(text):
+    if not text:
+        return None
+    match = re.search(r"(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def power_mode():
+    root = get_xml("/query/device-info")
+    return (root.findtext("power-mode") if root is not None else None) or "unknown"
+
+
+def active_app():
+    root = get_xml("/query/active-app")
+    if root is None:
+        return None
+    app = root.find("app")
+    return dict(app.attrib) if app is not None else None
+
+
+def media_state():
+    root = get_xml("/query/media-player")
+    if root is None:
+        return None
+    return {
+        "state": root.get("state") or "unknown",
+        "error": root.get("error") or "false",
+        "position_ms": _ms(root.findtext("position")),
+        "duration_ms": _ms(root.findtext("duration")),
+    }
+
+
+def audio_state():
+    root = get_xml("/query/audio-device")
+    if root is None:
+        return None
+    global_node = root.find("global")
+    if global_node is None:
+        return None
+    volume = global_node.findtext("volume")
+    try:
+        volume = int(volume) if volume is not None else None
+    except ValueError:
+        volume = None
+    return {
+        "muted": (global_node.findtext("muted") or "").lower() == "true",
+        "volume": volume,
+    }
+
+
+def wait_for_power(target, timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if power_mode() == target:
+            return True
+        time.sleep(1)
+    return False
+
+
+def wait_until_off(timeout):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if power_mode() in ("DisplayOff", "Headless", "Off"):
+            return True
+        time.sleep(1)
+    return False
+
+
+def send_wol(mac):
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", mac or "")
+    if len(cleaned) != 12:
+        log(f"invalid MAC for WOL: {mac!r}")
+        return False
+    packet = b"\xff" * 6 + bytes.fromhex(cleaned) * 16
+    prefix = ".".join(ROKU_IP.split(".")[:3])
+    targets = ["255.255.255.255", f"{prefix}.255"]
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for target in targets:
+            for port in (9, 7):
+                sock.sendto(packet, (target, port))
+        return True
+    except OSError as exc:
+        log(f"WOL send failed: {exc}")
+        return False
+    finally:
+        sock.close()
+
+
+def wake_tv(cfg):
+    mode = power_mode()
+    log(f"power-mode={mode}")
+    if mode == "Ready":
+        return True
+    log("TV is asleep; sending Wake-on-WLAN magic packet")
+    send_wol(cfg.get("roku_mac"))
+    if wait_for_power("Ready", 35):
+        log("TV woke via WOL")
+        return True
+    log("WOL did not wake it; trying ECP PowerOn")
+    ecp_post("/keypress/PowerOn")
+    if wait_for_power("Ready", 15):
+        log("TV woke via ECP PowerOn")
+        return True
+    log("ECP PowerOn failed; trying ECP Power toggle")
+    ecp_post("/keypress/Power")
+    if wait_for_power("Ready", 15):
+        log("TV woke via ECP Power")
+        return True
+    log("could not wake TV")
+    return False
+
+
+def ensure_muted(cfg):
+    if not cfg.get("mute", True):
+        return
+    state = audio_state()
+    if state is None:
+        log("could not read audio state; leaving volume untouched")
+        return
+    if state["muted"] or state["volume"] == 0:
+        log(f"already silent (muted={state['muted']}, volume={state['volume']})")
+        return
+    ecp_post("/keypress/VolumeMute")
+    time.sleep(1)
+    after = audio_state()
+    if after and after["muted"]:
+        log("muted TV")
+    else:
+        log("mute key sent but TV still reports unmuted")
+
+
+def tv_in_use():
+    st = media_state()
+    if st and st["state"] in (PLAY, PAUSE, BUFFER):
+        return True, f"media {st['state']}"
+    app = active_app()
+    if app is None:
+        return False, "active app unknown"
+    app_type = (app.get("type") or "").lower()
+    app_name = (app.get("name") or "").lower()
+    if app_type == "home" or "screensaver" in app_type or "screensaver" in app_name:
+        return False, "home screen / screensaver"
+    if str(app.get("id")) == JELLYFIN_CHANNEL:
+        return False, "Jellyfin open but idle"
+    return True, f"{app.get('name')} ({app_type})"
+
+
+def launch_item(item):
+    media_type = str(item.get("MediaType") or item.get("Type") or "Video").lower()
+    if media_type not in ("video", "movie", "episode"):
+        media_type = "video"
+    query = urllib.parse.urlencode(
+        {"contentId": item.get("Id"), "MediaType": media_type}
+    )
+    status = ecp_post(f"/launch/{JELLYFIN_CHANNEL}?{query}", timeout=10)
+    log(
+        f"launch status={status} channel={JELLYFIN_CHANNEL} "
+        f"contentId={item.get('Id')} MediaType={media_type}"
+    )
+    return status
+
+
+def wait_for_start(deadline, timeout=90):
+    start = time.time()
+    while time.time() < deadline and time.time() - start < timeout:
+        st = media_state()
+        if st:
+            if st["state"] in (PLAY, BUFFER) and (st["duration_ms"] or 0) > 0:
+                return "playing", st
+            if st["state"] == PLAY:
+                return "playing", st
+        # After the app has had time to open, a non-Jellyfin foreground app
+        # means somebody else is using the TV.
+        if time.time() - start > 15:
+            app = active_app()
+            if app:
+                app_type = (app.get("type") or "").lower()
+                if (
+                    app_type != "home"
+                    and "screensaver" not in app_type
+                    and str(app.get("id")) != JELLYFIN_CHANNEL
+                ):
+                    return "taken_over", st
         time.sleep(2)
+    return "timeout", media_state()
+
+
+def monitor(deadline):
+    """Watch one video until it ends. Returns (reason, state)."""
+    saw_play = False
+    last_pos = 0
+    last_dur = 0
+    paused_since = None
+    closed_polls = 0
+    last_device_check = 0.0
+    off_checks = 0
+    away_checks = 0
+
+    while True:
+        now = time.time()
+        if now >= deadline:
+            return "end_time", None
+
+        if now - last_device_check >= 10:
+            last_device_check = now
+            # Require two consecutive reads so a network blip does not look
+            # like the user turning the TV off or switching apps.
+            if power_mode() == "Ready":
+                off_checks = 0
+            else:
+                off_checks += 1
+                if off_checks >= 2:
+                    return "tv_off", None
+            app = active_app()
+            if app:
+                app_type = (app.get("type") or "").lower()
+                away = (
+                    app_type != "home"
+                    and "screensaver" not in app_type
+                    and str(app.get("id")) != JELLYFIN_CHANNEL
+                )
+                if away:
+                    away_checks += 1
+                    if away_checks >= 2:
+                        return "user_left", None
+                else:
+                    away_checks = 0
+
+        st = media_state()
+        if st is None:
+            time.sleep(5)
+            continue
+
+        state = st["state"]
+        pos = st.get("position_ms") or 0
+        dur = st.get("duration_ms") or 0
+
+        if state == PLAY:
+            saw_play = True
+            paused_since = None
+            closed_polls = 0
+            if dur:
+                # A different duration means the app auto-advanced to a new
+                # item; start position tracking over for it.
+                if last_dur and abs(dur - last_dur) > 10000:
+                    last_pos = pos
+                last_dur = dur
+            last_pos = max(last_pos, pos)
+            if dur > 0 and pos >= dur - 3000:
+                return "finished", st
+        elif state == BUFFER:
+            paused_since = None
+        elif state == PAUSE:
+            if paused_since is None:
+                paused_since = now
+            elif now - paused_since >= 20:
+                return "paused", st
+        elif state in ("close", "none", "idle", "unknown"):
+            if saw_play:
+                near_end = last_dur > 0 and (
+                    last_pos >= last_dur - 20000
+                    or last_pos / max(last_dur, 1) >= 0.9
+                )
+                return ("finished" if near_end else "user_stopped"), st
+            closed_polls += 1
+            if closed_polls >= 4:
+                return "never_started", st
+        elif state == "error" or str(st.get("error")).lower() == "true":
+            return "error", st
+
+        time.sleep(5)
+
+
+def still_ours():
+    app = active_app()
+    if app is None:
+        return True
+    app_type = (app.get("type") or "").lower()
+    if app_type == "home" or "screensaver" in app_type:
+        return True
+    return str(app.get("id")) == JELLYFIN_CHANNEL
+
+
+def power_off_tv():
+    if power_mode() != "Ready":
+        log("TV is already off")
+        return True
+
+    log("turning TV off (ECP PowerOff)")
+    status = ecp_post("/keypress/PowerOff")
+    log(f"PowerOff status={status}")
+    if status is not None and 200 <= status < 300 and wait_until_off(20):
+        return True
+    if wait_until_off(1):
+        return True
+
+    # PowerOff unsupported or ignored: fall back to the toggle exactly once.
+    log("PowerOff did not take; falling back to Power toggle")
+    ecp_post("/keypress/Power")
+    if wait_until_off(15):
+        return True
+    log("could not confirm TV power off")
+    return False
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def parse_hhmm(value, default):
+    if value is None:
+        value = default
+    if isinstance(value, int):
+        hours, minutes = divmod(value, 60)
+        return hours, minutes
+    text = str(value).strip()
+    if ":" in text:
+        hours, minutes = text.split(":", 1)
+        return int(hours), int(minutes)
+    if text.isdigit() and len(text) == 4:
+        return int(text[:2]), int(text[2:])
+    raise ValueError(f"bad time {value!r} (use HH:MM)")
+
+
+def today_at(hours, minutes):
+    now = datetime.datetime.now()
+    return now.replace(hour=hours, minute=minutes, second=0, microsecond=0)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--once", action="store_true", help="play one video (default)")
+    parser.add_argument("--loop", action="store_true", help="play until end_time")
+    parser.add_argument("--until", metavar="HH:MM", help="loop until this time")
+    parser.add_argument("--dry-run", action="store_true", help="pick and log only")
+    parser.add_argument("--force", action="store_true", help="ignore enabled/weekday/in-use guards")
+    parser.add_argument("--no-off", action="store_true", help="do not power off at end_time")
+    args = parser.parse_args(argv)
+
+    if args.once and (args.loop or args.until):
+        parser.error("--once cannot be combined with --loop/--until")
+    loop = bool(args.loop or args.until)
+
+    try:
+        cfg = load_config(CFG_PATH)
+    except Exception as exc:
+        log(f"cannot read config {CFG_PATH}: {exc}")
+        return 2
+
+    global ROKU_IP, JELLYFIN_CHANNEL
+    ROKU_IP = str(cfg.get("roku_ip") or ROKU_IP).strip()
+    JELLYFIN_CHANNEL = str(cfg.get("roku_jellyfin_channel_id") or JELLYFIN_CHANNEL).strip()
+
+    now = datetime.datetime.now()
+    log(
+        f"run start (mode={'loop' if loop else 'once'}"
+        f"{', dry-run' if args.dry_run else ''}{', force' if args.force else ''})"
+    )
+
+    if not cfg.get("enabled", True) and not args.force:
+        log("disabled in config; exiting")
+        return 0
+    if (
+        not args.force
+        and cfg.get("weekdays_only", True)
+        and now.weekday() >= 5
+    ):
+        log("weekend; skipping (weekdays_only)")
+        return 0
+
+    end_dt = None
+    if loop:
+        hours, minutes = parse_hhmm(
+            args.until or cfg.get("end_time"), "18:00"
+        )
+        end_dt = today_at(hours, minutes)
+        if end_dt <= now:
+            log(f"end time {end_dt:%H:%M} already passed; nothing to do")
+            return 0
+
+    api_key = read_api_key(cfg)
+    if not api_key:
+        return 2
+
+    if args.dry_run:
+        item = pick_item(cfg, api_key, set())
+        if not item:
+            return 1
+        ticks = item.get("RunTimeTicks") or 0
+        log(
+            f"dry-run selected: {item.get('Name')} "
+            f"({ticks / 600000000:.1f} min, id={item.get('Id')})"
+        )
+        log("dry-run; not waking or launching")
+        return 0
+
+    # Serialize runs (a loop can live for two hours).
+    try:
+        import fcntl
+
+        lock = open(LOCK_PATH, "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another run is already active; exiting")
+            return 0
+    except ImportError:
+        lock = None
+
+    if not wake_tv(cfg):
+        return 1
+
+    if not args.force and cfg.get("skip_if_in_use", True):
+        in_use, why = tv_in_use()
+        if in_use:
+            log(f"TV already in use ({why}); skipping today")
+            return 0
+        log(f"TV idle ({why}); starting")
+
+    ensure_muted(cfg)
+
+    if end_dt is None:
+        end_dt = now + datetime.timedelta(days=1)
+
+    exclude = set()
+    failures = 0
+    end_reached = False
+    backed_off = False
+
+    while True:
+        if loop and datetime.datetime.now() >= end_dt:
+            end_reached = True
+            break
+
+        item = pick_item(cfg, api_key, exclude)
+        if not item:
+            log("no playable candidates; giving up")
+            break
+
+        ticks = item.get("RunTimeTicks") or 0
+        log(
+            f"selected: {item.get('Name')} "
+            f"({ticks / 600000000:.1f} min, id={item.get('Id')})"
+        )
+
+        status = launch_item(item)
+        if status is None or not (200 <= status < 300):
+            exclude.add(item.get("Id"))
+            failures += 1
+            log(f"launch failed (status={status}); failures={failures}")
+            if failures >= 3:
+                log("3 launch failures; giving up")
+                break
+            time.sleep(5)
+            continue
+
+        started, _ = wait_for_start(end_dt)
+        if started == "end_time":
+            end_reached = True
+            break
+        if started == "taken_over":
+            backed_off = True
+            log("someone took over the TV during launch; backing off")
+            break
+        if started != "playing":
+            exclude.add(item.get("Id"))
+            failures += 1
+            log(f"video did not start ({started}); failures={failures}")
+            if failures >= 3:
+                log("3 playback failures; giving up")
+                break
+            time.sleep(5)
+            continue
+
+        failures = 0
+        reason, _ = monitor(end_dt)
+        log(f"playback ended: {reason}")
+
+        if reason == "finished":
+            if not loop:
+                break
+            time.sleep(3)
+            continue
+        if reason == "end_time":
+            end_reached = True
+            break
+        if reason in ("tv_off", "user_left", "paused", "user_stopped"):
+            backed_off = True
+            log("user took over; backing off for today")
+            break
+
+        exclude.add(item.get("Id"))
+        failures += 1
+        log(f"playback problem ({reason}); failures={failures}")
+        if failures >= 3:
+            log("3 playback failures; giving up")
+            break
+        time.sleep(3)
+
+    if end_reached and not backed_off and cfg.get("turn_off_at_end", True) and not args.no_off:
+        if still_ours():
+            power_off_tv()
+        else:
+            log("someone else is using the TV; leaving it on")
+    else:
+        log("leaving TV on")
+
+    log("run finished")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

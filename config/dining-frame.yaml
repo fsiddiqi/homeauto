@@ -1,14 +1,25 @@
+# Dining Room Frame (TCL Roku TV) - separate from the office Samsung TV.
 enabled: true
-run_time: 16:00
+weekdays_only: true
+end_time: "18:00"                 # loop ends here; TV is powered off
+
 roku_ip: 192.168.68.59
-roku_jellyfin_channel_id: 592369
+roku_mac: "1c:1e:e3:df:4f:c4"     # WiFi MAC (wake-on-WLAN)
+roku_jellyfin_channel_id: "592369"
+
 jellyfin_url: http://127.0.0.1:8096
 jellyfin_api_key_file: /home/fs/homeauto/.jellyfin_api_key
 jellyfin_user_id: fcf5450bc1eb42ac9624dddf5e3556c6
-include_item_types: [Movie, Video, Episode]
-include_extensions: [mp4, m4v]
+
+# "Home Videos and Photos" library only.
+parent_id: ee75511ae395034b1e7e657707b15125
+
+include_item_types: [Video]
+include_extensions: [mp4, m4v, mov]   # Roku cannot direct-play .dv
 exclude_path_contains: [SafaSaeed]
 max_duration_minutes: 15
 avoid_recent: 10
-turn_on_tv: true
-volume: 0
+
+mute: true
+skip_if_in_use: true
+turn_off_at_end: true
