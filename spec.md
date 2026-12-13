@@ -143,12 +143,12 @@ This is a separate system from the office TV. It never touches the office Samsun
 - **Device:** TCL 43S405 Roku TV, `192.168.68.59`, WiFi MAC `1c:1e:e3:df:4f:c4`, ECP on port `8060`.
 - **Behaviour:**
   - Weekdays only (Mon–Fri), `16:00–18:00`.
-  - Wakes via Wake-on-WLAN magic packet, then ECP `PowerOn` / `Power` fallbacks.
+  - Wakes with ECP `PowerOn` when reachable in standby (`Ready`); Wake-on-WLAN magic packet if unreachable; a single `Power` toggle only as a last resort.
   - Skips the day if the TV is already in use (playing/paused/buffering, or a non-home app in front).
   - Random videos from the Jellyfin "Home Videos and Photos" library (`parent_id`); `.mp4/.m4v/.mov` only; ≤15 min; excludes paths containing `SafaSaeed`; avoids the last 10 plays.
   - Muted; plays videos back-to-back until `end_time`.
   - Backs off immediately if someone pauses >20 s, exits Jellyfin, switches apps, or turns the TV off.
-  - Powers the TV off at `18:00` with a single ECP `Power` toggle (Roku reports `Ready`/`PowerOn` as on, `DisplayOff` as off) only if it still owns the screen; never retries after a dropped response, since the TV often cuts its network as it sleeps.
+  - Powers the TV off at `18:00` with ECP `PowerOff` (one `Power` toggle only if that is ignored) only if it still owns the screen. Per Roku's ECP docs, `PowerOn` is the only on state; `Ready` is standby (still reachable with Fast TV Start).
   - Single-run lock: `/home/fs/homeauto/.dining-frame.lock`.
 - **Server files:**
   - `scripts/dining-frame-daily.py` — selection + ECP launch/wake/power/loop logic.
@@ -174,7 +174,7 @@ This is a separate system from the office TV. It never touches the office Samsun
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
 - 2026-12-10: Added Idea 3 (daily random Jellyfin video on Roku "Dining Room Frame" at 4:00 PM). Built server script+cron; verified Roku ECP + Jellyfin; filtered to mp4/m4v/mov, excluded `SafaSaeed`, max 15 min, muted.
-- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`. Power handling now treats `Ready`/`PowerOn` as on, `DisplayOff` as off, and sends exactly one `Power` toggle (no retry on a dropped response, which is normal when the TV sleeps).
+- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`. Power handling uses explicit `PowerOn`/`PowerOff`; `PowerOn` is the only on state and `Ready` is standby (Roku ECP docs). A single `Power` toggle is only a fallback when the explicit key is ignored.
 
 ## Handoff Prompt for BigPickle
 Purpose: This spec is handed off to another coding agent (bigpickle) to continue home automation work.
@@ -223,4 +223,4 @@ Purpose: This spec is handed off to another coding agent (bigpickle) to continue
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
 - 2026-12-10: Added Idea 3 (daily random Jellyfin video on Roku "Dining Room Frame" at 4:00 PM). Built server script+cron; verified Roku ECP + Jellyfin; filtered to mp4/m4v/mov, excluded `SafaSaeed`, max 15 min, muted.
-- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`. Power handling now treats `Ready`/`PowerOn` as on, `DisplayOff` as off, and sends exactly one `Power` toggle (no retry on a dropped response, which is normal when the TV sleeps).
+- 2026-12-12: Rewrote Idea 3 as its own weekday system: 16:00–18:00 Mon–Fri, TV off at 18:00. Fixed the wrong config path (cron now uses `scripts/dining-frame-now.sh`), real YAML parsing, library scoping to "Home Videos and Photos", wake-on-WLAN, skip-if-in-use, mute via `/query/audio-device`, back-off on user action, and a single-run lock. The old script had been failing at 16:00 with `FileNotFoundError`. Power handling uses explicit `PowerOn`/`PowerOff`; `PowerOn` is the only on state and `Ready` is standby (Roku ECP docs). A single `Power` toggle is only a fallback when the explicit key is ignored.
