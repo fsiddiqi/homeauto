@@ -71,6 +71,19 @@ unplayable masters. Delete it if you want them visible.
 All joins verified byte-exact and duration-exact. All MP4s decode clean and
 direct-play in Jellyfin.
 
+## Jellyfin indexing notes
+
+- An empty `DV/.ignore` hides the masters from the library. Jellyfin otherwise
+  indexes `.dv` files too, and they will not direct-play.
+- **Avoid `(part N)` in filenames.** Jellyfin treats such files as multiple
+  parts of one movie and only exposes the first part for playback. Use
+  `(Tape N)` instead; each file then appears as its own item.
+- After renaming files, Jellyfin keeps the old cached title. Fix it by POSTing
+  the item back with `Name` and `ForcedSortName` set:
+  `POST /Items/{id}` with the full item JSON (the Refresh endpoint does not
+  reliably change the name). Removing the file and rescanning was not enough
+  because the real-time monitor missed the move.
+
 ## Known issue: source tape damage
 
 ffmpeg reports `Concealing bitstream errors` / `AC EOB marker is absent` while
