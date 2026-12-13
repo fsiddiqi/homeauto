@@ -243,6 +243,11 @@ def pick_item(cfg, api_key, exclude_ids):
             if not any(x in (i.get("Path") or "").lower() for x in excludes)
         ]
 
+    min_sec = float(cfg.get("min_duration_seconds") or 0)
+    if min_sec > 0:
+        min_ticks = int(min_sec * 10_000_000)
+        items = [i for i in items if (i.get("RunTimeTicks") or 0) >= min_ticks]
+
     max_min = int(cfg.get("max_duration_minutes") or 0)
     if max_min > 0:
         max_ticks = max_min * 60 * 10_000_000
@@ -253,8 +258,8 @@ def pick_item(cfg, api_key, exclude_ids):
     if not items:
         log(
             "no candidates after filters "
-            f"(extensions={exts or 'any'}, max_minutes={max_min or 'any'}, "
-            f"excluded_paths={excludes or 'none'})"
+            f"(extensions={exts or 'any'}, min_seconds={min_sec or 'any'}, "
+            f"max_minutes={max_min or 'any'}, excluded_paths={excludes or 'none'})"
         )
         return None
 
