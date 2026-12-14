@@ -1,0 +1,14 @@
+# Birthdays configuration
+# Add entries with name, MM-DD date, and optional YouTube URL
+# The birthday-morning.sh script checks this file to determine if today is a birthday
+
+enabled: true
+
+entries:
+  # Example entries (uncomment and modify):
+  # - name: "Your Name"
+  #   date: "12-25"    # MM-DD format
+  #   youtube_url: "https://www.youtube.com/watch?v=example"
+
+  # - name: "Family Member"
+  #   date: "01-15"
