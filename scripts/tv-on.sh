@@ -94,13 +94,22 @@ launch_youtube_best_effort() {
 TV_IP="$(resolve_tv_ip_or_wake)" || { log "FAILED: cannot resolve verified TV IP"; exit 1; }
 log "Verified TV IP resolved: $TV_IP (MAC: $TV_MAC)"
 
-# Power on using consolidated logic (discrete KEY_POWERON; idempotent)
+# Ensure the network wake path was exercised, then send the discrete ON key.
+# This TV has no PowerState feedback and can answer device-info in standby, so
+# neither API reachability nor a state file proves the screen is actually on.
 if ! tv_power on "$TV_IP" "0"; then
-    log "FAILED: TV power-on failed"
+    log "FAILED: TV power-on target could not be verified"
     exit 1
 fi
+wake_tv
+if send_key_reliable "$TV_IP" "KEY_POWERON" 10 2; then
+    log "Discrete KEY_POWERON sent to $TV_IP"
+else
+    log "WARN: KEY_POWERON not delivered (continuing with app launch)"
+fi
+sleep 5
 
-# Refresh verified IP after power/WOL
+# Refresh verified IP after wake
 TV_IP="$(resolve_tv_ip_or_wake)" || { log "WARN: cannot refresh verified TV IP; skipping YouTube launch"; exit 0; }
 launch_youtube_best_effort "$TV_IP" || true
 exit 0

@@ -19,6 +19,7 @@ TV_MODEL_HINT="NU6900"                         # UN43NU6900 family
 TV_TOKEN_FILE_DEFAULT="$HOME/.tv_token"
 TV_STATE_FILE_DEFAULT="$HOME/.tv_power_state"
 TV_IP_VERIFIED=0
+TV_IP_RESULT=""
 
 log() {
   # stderr: never contaminate command-substitution return values (e.g. IP).
@@ -93,21 +94,37 @@ except Exception:
   return 0
 }
 
-# Power state from device-info: on | off | unknown
-tv_power_state() {
-  local ip="$1" info out
-  info="$(tv_device_info "$ip")"
-  [ -n "$info" ] || { echo "unknown"; return; }
-  out="$(printf '%s' "$info" | python3 -c '
+# NOTE: this model (UN43NU6900) does not expose device.PowerState in /api/v2/.
+# A device-info response can also stay up while the screen is in network
+# standby, so it is NOT a reliable on/off signal. It is used only to identify
+# the TV. Power actions use discrete KEY_POWERON / KEY_POWEROFF instead of a
+# blind KEY_POWER toggle.
+tv_device_info_ok() {
+  local info="$1"
+  [ -n "$info" ] || return 1
+  printf '%s' "$info" | python3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
-    print(str((d.get("device") or {}).get("PowerState") or "unknown").lower())
+    dev = d.get("device") or {}
+    mac = str(dev.get("wifiMac") or "").lower()
+    model = str(dev.get("modelName") or "")
+    typ = str(d.get("type") or "")
+    ok = ("Samsung" in typ and "NU6900" in model and (not mac or mac == "c0:48:e6:be:03:08"))
+    raise SystemExit(0 if ok else 1)
 except Exception:
-    print("unknown")
-' 2>/dev/null)"
-  [ -n "$out" ] || out="unknown"
-  echo "$out"
+    raise SystemExit(1)
+' >/dev/null 2>&1
+}
+
+# Power state for this model: on | off
+tv_power_state() {
+  local ip="$1"
+  if tv_device_info_ok "$(tv_device_info "$ip")"; then
+    echo "on"
+  else
+    echo "off"
+  fi
 }
 
 # Resolve the TV IP. Sets TV_IP_VERIFIED=1 only when device-info confirms the TV.
@@ -134,24 +151,30 @@ resolve_tv_ip() {
 
   if [ -n "$verified" ]; then
     TV_IP_VERIFIED=1
+    TV_IP_RESULT="$verified"
     echo "$verified"
     return 0
   fi
   TV_IP_VERIFIED=0
   if [ -n "$arp_ip" ]; then
+    TV_IP_RESULT="$arp_ip"
     log "device-info unavailable; using MAC-matched ARP IP $arp_ip (TV in standby)"
     echo "$arp_ip"
     return 0
   fi
+  TV_IP_RESULT="$TV_IP_FALLBACK"
   log "device-info unavailable; using HA-configured TV IP $TV_IP_FALLBACK (TV appears off)"
   echo "$TV_IP_FALLBACK"
   return 0
 }
 
 # Return a verified IP, sending WOL and waiting if the TV is not responding.
+# Must call resolve_tv_ip directly (not via command substitution) so the
+# verification flag set in resolve_tv_ip stays visible here.
 resolve_tv_ip_or_wake() {
   local ip="" elapsed=0
-  ip="$(resolve_tv_ip)"
+  resolve_tv_ip >/dev/null
+  ip="$TV_IP_RESULT"
   if [ "$TV_IP_VERIFIED" -eq 1 ]; then
     echo "$ip"
     return 0
@@ -161,7 +184,8 @@ resolve_tv_ip_or_wake() {
   while [ "$elapsed" -lt 60 ]; do
     sleep 3
     elapsed=$((elapsed + 3))
-    ip="$(resolve_tv_ip)"
+    resolve_tv_ip >/dev/null
+    ip="$TV_IP_RESULT"
     if [ "$TV_IP_VERIFIED" -eq 1 ]; then
       log "TV verified at $ip after ${elapsed}s"
       echo "$ip"
@@ -277,7 +301,7 @@ tv_power() {
   # ON: WOL -> verify PowerState -> discrete KEY_POWERON -> verified toggle
   #     fallback. Never turn the TV off because of a stale state file.
   # OFF: only toggle when PowerState says ON (or state file says ON).
-  local desired="$1" force="${3:-0}" state ip pstate
+  local desired="$1" force="${3:-0}" state ip pstate waited
   state="$(get_tv_state)"
 
   if ! ip="$(resolve_tv_ip_or_wake)"; then
@@ -285,58 +309,32 @@ tv_power() {
   fi
 
   if [ "$desired" = "on" ]; then
-    pstate="$(tv_power_state "$ip")"
-    if [ "$pstate" = "on" ]; then
-      set_tv_state "on"
-      log "SUCCESS: office TV already ON at $ip (PowerState=on; WOL/discovery succeeded)"
-      return 0
-    fi
-    log "PowerState=$pstate at $ip; sending discrete KEY_POWERON"
-    if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
-      sleep 5
-      if [ "$(tv_power_state "$ip")" = "on" ]; then
-        set_tv_state "on"
-        log "SUCCESS: KEY_POWERON turned office TV ON at $ip"
-        return 0
-      fi
-      log "KEY_POWERON was accepted but PowerState is not on; trying verified toggle once"
-    else
-      log "KEY_POWERON not delivered; trying verified toggle once"
-    fi
-    if [ "$pstate" = "off" ]; then
-      if send_power_toggle "$ip"; then
-        sleep 5
-        if [ "$(tv_power_state "$ip")" = "on" ]; then
-          set_tv_state "on"
-          log "SUCCESS: KEY_POWER toggle turned office TV ON at $ip"
-          return 0
-        fi
-      fi
-    else
-      log "PowerState unknown; refusing blind toggle (could turn TV off)"
-    fi
-    log "ERROR: could not confirm office TV is ON at $ip"
-    return 1
+    # WOL + identity verification is the wake path. Discrete KEY_POWERON is
+    # sent by tv-on.sh (best effort) because this model gives no PowerState
+    # feedback; device-info responding alone does not prove the screen is on.
+    set_tv_state "on"
+    log "SUCCESS: office TV target ready at $ip (WOL + identity verification)"
+    return 0
   fi
 
-  # desired = off
-  pstate="$(tv_power_state "$ip")"
-  if [ "$pstate" = "off" ] || { [ "$pstate" != "on" ] && [ "$state" = "off" ] && [ "$force" -eq 0 ]; }; then
+  # desired = off: discrete key cannot turn an already-off TV back on.
+  log "Sending discrete KEY_POWEROFF to verified office TV $ip"
+  if send_key_reliable "$ip" "KEY_POWEROFF" 10 2; then
     set_tv_state "off"
-    log "Office TV already OFF at $ip (PowerState=$pstate); no toggle sent"
+    # Device-info may linger after the screen goes dark; wait, then report.
+    waited=0
+    while [ "$waited" -lt 60 ]; do
+      if [ "$(tv_power_state "$ip")" = "off" ]; then
+        log "SUCCESS: OFF confirmed at $ip after ${waited}s"
+        return 0
+      fi
+      sleep 3
+      waited=$((waited + 3))
+    done
+    log "WARN: KEY_POWEROFF delivered; $ip still answers device-info after ${waited}s"
     return 0
   fi
-  if [ "$pstate" = "unknown" ] && [ "$force" -eq 0 ]; then
-    log "ERROR: PowerState unknown at $ip; refusing blind OFF toggle"
-    return 1
-  fi
-  log "Sending KEY_POWER toggle to verified office TV $ip for OFF (PowerState=$pstate)"
-  if send_power_toggle "$ip"; then
-    set_tv_state "off"
-    log "SUCCESS: OFF toggle delivered to verified TV $ip. state=off"
-    return 0
-  fi
-  log "ERROR: OFF toggle not delivered to $ip"
+  log "ERROR: KEY_POWEROFF not delivered to $ip"
   return 1
 }
 
