@@ -9,7 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/power-only/tv-common.sh"
 
 log() {
-    echo "$(date '+%Y-%m-%d %H:%M:%S') [tv-on] $*"
+    # stderr: avoid contaminating command-substitution values (verified IP).
+    echo "$(date '+%Y-%m-%d %H:%M:%S') [tv-on] $*" >&2
 }
 
 launch_youtube_ws_app() {
@@ -89,16 +90,17 @@ launch_youtube_best_effort() {
 }
 
 # Resolve IP for power step (tv_power re-resolves too, but we want logs/context)
-TV_IP="$(resolve_tv_ip)"
-log "Target TV IP resolved: $TV_IP (MAC: $TV_MAC)"
+# Uses the verified resolver (MAC + device-info), never a LAN-wide port scan.
+TV_IP="$(resolve_tv_ip_or_wake)" || { log "FAILED: cannot resolve verified TV IP"; exit 1; }
+log "Verified TV IP resolved: $TV_IP (MAC: $TV_MAC)"
 
-# Power on using consolidated logic (handles network-standby/API-reachable case)
+# Power on using consolidated logic (discrete KEY_POWERON; idempotent)
 if ! tv_power on "$TV_IP" "0"; then
     log "FAILED: TV power-on failed"
     exit 1
 fi
 
-# Refresh IP after power/WOL
-TV_IP="$(resolve_tv_ip)"
+# Refresh verified IP after power/WOL
+TV_IP="$(resolve_tv_ip_or_wake)" || { log "WARN: cannot refresh verified TV IP; skipping YouTube launch"; exit 0; }
 launch_youtube_best_effort "$TV_IP" || true
 exit 0

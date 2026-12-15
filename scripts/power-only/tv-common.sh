@@ -1,14 +1,28 @@
 #!/usr/bin/env bash
 # Office Samsung TV (power-only) shared helpers
 # Scope: office TV only. No YouTube / no dining-frame.
+#
+# Identity is pinned to the TV MAC (c0:48:e6:be:03:08). IP candidates come from
+# ARP *only* when the MAC matches, plus the two addresses Home Assistant already
+# uses for this TV (192.168.68.82 = samsungtv/WS, 192.168.68.75 = DLNA).
+# We never scan arbitrary LAN hosts for an open port: that produced misleading
+# "SUCCESS" entries when the command went to the wrong device.
+#
+# When the TV is reachable, its identity is confirmed with the Samsung
+# /api/v2/ device-info response (model + wifiMac). When it is in deep standby,
+# the configured HA address is retained so WOL/key delivery can still proceed.
 
 TV_MAC="c0:48:e6:be:03:08"
-TV_IP_FALLBACK="192.168.68.82"
+TV_IP_FALLBACK="192.168.68.82"                 # HA samsungtv configured host
+TV_IP_CANDIDATES="192.168.68.82 192.168.68.75" # WS host + DLNA host for this TV
+TV_MODEL_HINT="NU6900"                         # UN43NU6900 family
 TV_TOKEN_FILE_DEFAULT="$HOME/.tv_token"
 TV_STATE_FILE_DEFAULT="$HOME/.tv_power_state"
+TV_IP_VERIFIED=0
 
 log() {
-  echo "$(date '+%Y-%m-%d %H:%M:%S') [tv] $*"
+  # stderr: never contaminate command-substitution return values (e.g. IP).
+  echo "$(date '+%Y-%m-%d %H:%M:%S') [tv] $*" >&2
 }
 
 state_file() { echo "${TV_STATE_FILE:-$TV_STATE_FILE_DEFAULT}"; }
@@ -34,24 +48,136 @@ is_reachable_code() {
   [ "$1" = "0" ] || [ "$1" = "52" ]
 }
 
-resolve_tv_ip() {
-  local ip=""
-  ip=$(ip neigh show 2>/dev/null | awk -v mac="$TV_MAC" 'tolower($0) ~ tolower(mac) {print $1; exit}')
-  if [ -z "$ip" ]; then
-    ip=$(arp -an 2>/dev/null | awk -v mac="$TV_MAC" 'tolower($0) ~ tolower(mac) {gsub(/[()]/,"",$2); print $2; exit}')
+# ---------------------------------------------------------------------------
+# Device identity / power state
+# ---------------------------------------------------------------------------
+
+tv_device_info() {
+  local ip="$1"
+  curl -s -m 3 "http://$ip:8001/api/v2/" 2>/dev/null
+}
+
+# Confirm the device at $ip really is our office TV.
+verify_tv_device() {
+  local ip="$1" info parsed fw_mac fw_model fw_type
+  info="$(tv_device_info "$ip")"
+  [ -n "$info" ] || { log "verify failed for $ip: no device-info response"; return 1; }
+  parsed="$(printf '%s' "$info" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    dev = d.get("device") or {}
+    print("|".join([
+        str(dev.get("wifiMac") or "").lower(),
+        str(dev.get("modelName") or ""),
+        str(d.get("type") or ""),
+    ]))
+except Exception:
+    print("|||")
+' 2>/dev/null)"
+  IFS='|' read -r fw_mac fw_model fw_type <<<"$parsed"
+
+  case "$fw_type" in
+    *Samsung*) ;;
+    *) log "verify failed for $ip: type=${fw_type:-unknown} is not Samsung"; return 1 ;;
+  esac
+  if [ -n "$fw_mac" ] && [ "$fw_mac" != "$TV_MAC" ]; then
+    log "verify failed for $ip: wifiMac=$fw_mac != $TV_MAC"
+    return 1
   fi
-  local cand c1 c2
-  for cand in $ip $(ip neigh show 2>/dev/null | awk '/^[0-9]+\./ {print $1}') "$TV_IP_FALLBACK"; do
+  if [ -n "$TV_MODEL_HINT" ] && [ -n "$fw_model" ] && [[ "$fw_model" != *"$TV_MODEL_HINT"* ]]; then
+    log "verify failed for $ip: modelName=$fw_model lacks '$TV_MODEL_HINT'"
+    return 1
+  fi
+  log "verified office TV at $ip (model=$fw_model, mac=${fw_mac:-configured})"
+  return 0
+}
+
+# Power state from device-info: on | off | unknown
+tv_power_state() {
+  local ip="$1" info out
+  info="$(tv_device_info "$ip")"
+  [ -n "$info" ] || { echo "unknown"; return; }
+  out="$(printf '%s' "$info" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print(str((d.get("device") or {}).get("PowerState") or "unknown").lower())
+except Exception:
+    print("unknown")
+' 2>/dev/null)"
+  [ -n "$out" ] || out="unknown"
+  echo "$out"
+}
+
+# Resolve the TV IP. Sets TV_IP_VERIFIED=1 only when device-info confirms the TV.
+# Falls back to MAC-matched ARP IP, then to the HA-configured address. Never
+# picks an arbitrary host just because a port happens to be open.
+resolve_tv_ip() {
+  local arp_ip="" cand seen="" verified=""
+  arp_ip="$(ip neigh show 2>/dev/null | awk -v mac="$TV_MAC" \
+      'tolower($0) ~ tolower(mac) && $1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $1; exit}')"
+  if [ -z "$arp_ip" ]; then
+    arp_ip="$(arp -an 2>/dev/null | awk -v mac="$TV_MAC" \
+        'tolower($0) ~ tolower(mac) {gsub(/[()]/,"",$2); if ($2 ~ /^[0-9]+\./) {print $2; exit}}')"
+  fi
+
+  for cand in $arp_ip $TV_IP_CANDIDATES "$TV_IP_FALLBACK"; do
     [ -n "$cand" ] || continue
-    c1=$(curl_code "http://$cand:8001/api/v2/" 1)
-    c2=$(curl_code "http://$cand:8002/api/v2/" 1)
-    if is_reachable_code "$c1" || is_reachable_code "$c2"; then
-      echo "$cand"
-      return 0
+    case " $seen " in *" $cand "*) continue ;; esac
+    seen="$seen $cand"
+    if verify_tv_device "$cand"; then
+      verified="$cand"
+      break
     fi
   done
-  if [ -n "$ip" ]; then echo "$ip"; else echo "$TV_IP_FALLBACK"; fi
+
+  if [ -n "$verified" ]; then
+    TV_IP_VERIFIED=1
+    echo "$verified"
+    return 0
+  fi
+  TV_IP_VERIFIED=0
+  if [ -n "$arp_ip" ]; then
+    log "device-info unavailable; using MAC-matched ARP IP $arp_ip (TV in standby)"
+    echo "$arp_ip"
+    return 0
+  fi
+  log "device-info unavailable; using HA-configured TV IP $TV_IP_FALLBACK (TV appears off)"
+  echo "$TV_IP_FALLBACK"
+  return 0
 }
+
+# Return a verified IP, sending WOL and waiting if the TV is not responding.
+resolve_tv_ip_or_wake() {
+  local ip="" elapsed=0
+  ip="$(resolve_tv_ip)"
+  if [ "$TV_IP_VERIFIED" -eq 1 ]; then
+    echo "$ip"
+    return 0
+  fi
+  log "TV not responding at configured addresses; sending WOL for $TV_MAC"
+  wake_tv
+  while [ "$elapsed" -lt 60 ]; do
+    sleep 3
+    elapsed=$((elapsed + 3))
+    ip="$(resolve_tv_ip)"
+    if [ "$TV_IP_VERIFIED" -eq 1 ]; then
+      log "TV verified at $ip after ${elapsed}s"
+      echo "$ip"
+      return 0
+    fi
+    if [ "$((elapsed % 15))" -eq 0 ] && [ "$elapsed" -lt 60 ]; then
+      wake_tv
+    fi
+  done
+  log "ERROR: office TV $TV_MAC did not become verifiable after WOL"
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Reachability / key delivery
+# ---------------------------------------------------------------------------
 
 port_reachable() {
   local ip="$1" port="$2" code
@@ -85,7 +211,7 @@ send_key_once_with_retries() {
 }
 
 send_key_ws_once() {
-  # Single WS attempt. No retry to avoid accidental double-toggle/double-send.
+  # Single WS attempt. No retry, to avoid accidental double-toggle/double-send.
   local ip="$1" key="$2"
   local token_file="${TV_TOKEN_FILE:-$TV_TOKEN_FILE_DEFAULT}"
   [ -r "$token_file" ] || token_file="/home/fs/homeauto/.tv_token"
@@ -130,7 +256,6 @@ PY
 
 send_key_reliable() {
   # Prefer WS 8002 (works when 8060 is flaky). Fall back to HTTP 8060.
-  # Never send a second command after a successful delivery.
   local ip="$1" key="$2" http_attempts="${3:-15}" http_delay="${4:-2}"
   if send_key_ws_once "$ip" "$key"; then return 0; fi
   log "Falling back to HTTP 8060 for $key..."
@@ -138,84 +263,80 @@ send_key_reliable() {
 }
 
 send_power_toggle() {
-  # This Samsung model's reliable observed power command is KEY_POWER toggle.
   local ip="$1"
   send_key_reliable "$ip" "KEY_POWER" 10 2
 }
 
+# ---------------------------------------------------------------------------
+# Consolidated power action
+# ---------------------------------------------------------------------------
+
 tv_power() {
-  # Single consolidated power action for on/off scripts.
-  # - desired: on|off
-  # - API may stay reachable in network standby, so we use a local state file guard.
-  # - ON: prefer discrete KEY_POWERON when API reachable (avoids toggle-off risk), fallback to toggle.
-  # - OFF: use KEY_POWER toggle once (reliable on this TV), but never double-toggle when state already off.
-  local desired="$1" ip="$2" force="${3:-0}" state
+  # Usage: tv_power on|off [unused-ip] [force:0|1]
+  # The IP argument is ignored: always resolve/verify the TV ourselves.
+  # ON: WOL -> verify PowerState -> discrete KEY_POWERON -> verified toggle
+  #     fallback. Never turn the TV off because of a stale state file.
+  # OFF: only toggle when PowerState says ON (or state file says ON).
+  local desired="$1" force="${3:-0}" state ip pstate
   state="$(get_tv_state)"
 
-  if [ "$force" -eq 0 ]; then
-    if [ "$desired" = "on" ] && [ "$state" = "on" ] && tv_api_reachable "$ip"; then
-      log "State says ON and API reachable; no action."
-      return 0
-    fi
-    if [ "$desired" = "off" ] && [ "$state" = "off" ]; then
-      log "State says OFF; no action (prevents toggle turning TV back on)."
-      return 0
-    fi
-  fi
-
-  if [ "$desired" = "on" ]; then
-    if tv_api_reachable "$ip"; then
-      log "TV API reachable on $ip. Sending KEY_POWERON (discrete) for ON..."
-      if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
-        set_tv_state "on"
-        log "SUCCESS: KEY_POWERON delivered. Marked state=on."
-        return 0
-      fi
-      log "WARN: KEY_POWERON not delivered; falling back to KEY_POWER toggle for ON..."
-      if send_power_toggle "$ip"; then
-        set_tv_state "on"
-        log "SUCCESS: KEY_POWER toggle delivered for ON. Marked state=on."
-        return 0
-      fi
-      return 1
-    fi
-
-    log "TV API not reachable. Sending WOL..."
-    wake_tv
-    local booted=0
-    while [ "$booted" -lt 60 ]; do
-      sleep 3
-      booted=$((booted + 3))
-      ip="$(resolve_tv_ip)"
-      if tv_api_reachable "$ip"; then
-        log "TV API reachable on $ip after ${booted}s. Sending KEY_POWERON (discrete)..."
-        if send_key_reliable "$ip" "KEY_POWERON" 10 2 || send_power_toggle "$ip"; then
-          set_tv_state "on"
-          log "SUCCESS: ON command delivered after ${booted}s. Marked state=on."
-          return 0
-        fi
-      fi
-      if [ "$((booted % 15))" -eq 0 ] && [ "$booted" -lt 60 ]; then
-        log "Still waiting (${booted}s)... sending another WOL packet."
-        wake_tv
-      fi
-    done
-    log "ERROR: TV did not become reachable after 60s."
+  if ! ip="$(resolve_tv_ip_or_wake)"; then
     return 1
   fi
 
-  # desired=off
-  if ! tv_api_reachable "$ip"; then
+  if [ "$desired" = "on" ]; then
+    pstate="$(tv_power_state "$ip")"
+    if [ "$pstate" = "on" ]; then
+      set_tv_state "on"
+      log "SUCCESS: office TV already ON at $ip (PowerState=on; WOL/discovery succeeded)"
+      return 0
+    fi
+    log "PowerState=$pstate at $ip; sending discrete KEY_POWERON"
+    if send_key_reliable "$ip" "KEY_POWERON" 10 2; then
+      sleep 5
+      if [ "$(tv_power_state "$ip")" = "on" ]; then
+        set_tv_state "on"
+        log "SUCCESS: KEY_POWERON turned office TV ON at $ip"
+        return 0
+      fi
+      log "KEY_POWERON was accepted but PowerState is not on; trying verified toggle once"
+    else
+      log "KEY_POWERON not delivered; trying verified toggle once"
+    fi
+    if [ "$pstate" = "off" ]; then
+      if send_power_toggle "$ip"; then
+        sleep 5
+        if [ "$(tv_power_state "$ip")" = "on" ]; then
+          set_tv_state "on"
+          log "SUCCESS: KEY_POWER toggle turned office TV ON at $ip"
+          return 0
+        fi
+      fi
+    else
+      log "PowerState unknown; refusing blind toggle (could turn TV off)"
+    fi
+    log "ERROR: could not confirm office TV is ON at $ip"
+    return 1
+  fi
+
+  # desired = off
+  pstate="$(tv_power_state "$ip")"
+  if [ "$pstate" = "off" ] || { [ "$pstate" != "on" ] && [ "$state" = "off" ] && [ "$force" -eq 0 ]; }; then
     set_tv_state "off"
-    log "TV already off/unreachable on $ip (marked state=off)"
+    log "Office TV already OFF at $ip (PowerState=$pstate); no toggle sent"
     return 0
   fi
-  log "TV API reachable on $ip. Sending KEY_POWER toggle once for OFF..."
+  if [ "$pstate" = "unknown" ] && [ "$force" -eq 0 ]; then
+    log "ERROR: PowerState unknown at $ip; refusing blind OFF toggle"
+    return 1
+  fi
+  log "Sending KEY_POWER toggle to verified office TV $ip for OFF (PowerState=$pstate)"
   if send_power_toggle "$ip"; then
     set_tv_state "off"
-    log "SUCCESS: OFF toggle delivered. Marked state=off (ports may remain reachable in network standby)."
+    log "SUCCESS: OFF toggle delivered to verified TV $ip. state=off"
     return 0
   fi
+  log "ERROR: OFF toggle not delivered to $ip"
   return 1
 }
 

@@ -6,15 +6,16 @@ BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$BASE_DIR/power-only/tv-common.sh"
 
-TV_IP="$(resolve_tv_ip)"
-log "YouTube: Target TV IP resolved: $TV_IP (MAC: $TV_MAC)"
+# Resolve the verified TV IP (same identity check as the power step), waking
+# the TV only if it is not discoverable at all.
+TV_IP="$(resolve_tv_ip_or_wake)" || { log "YouTube: cannot resolve verified TV IP."; exit 1; }
+log "YouTube: verified TV IP resolved: $TV_IP (MAC: $TV_MAC)"
 
 # Wait for TV API to be reachable (in case chained right after power toggle/WOL)
 tries=20
 while [ "$tries" -gt 0 ]; do
   if tv_api_reachable "$TV_IP"; then break; fi
   sleep 3
-  TV_IP="$(resolve_tv_ip)"
   tries=$((tries-1))
 done
 

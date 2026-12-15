@@ -76,7 +76,8 @@ d09415a Add Jellyfin DV restoration tooling and findings
 - **14 DV masters** in `Restored/DV/` — hidden via `.ignore` marker
 - **369 clipped files** across 6 project folders in `Restored/Clipped/`
 - **Dining Room** config has `min_duration_seconds: 30` — first scheduled run Monday 2026-12-14 16:00
-- **Office TV** scripts maintain `.tv_power_state` reliably
+- **Office TV (Samsung)** — no daily wake: only `0 7 * * * /home/fs/homeauto/birthday-morning.sh` can power it on, and only when `config/birthdays.yaml` matches today's `MM-DD`. The former daily 07:55 power and 08:00 YouTube cron entries were removed.
+- **Office TV targeting** — MAC-pinned, IP verified against Samsung device-info or the HA-configured `.82` / `.75` addresses; no LAN-wide port scanning. Power state is checked before any toggle.
 - **Birthday cron** installed: `0 7 * * * /home/fs/homeauto/birthday-morning.sh`
 
 ## Key Technical Decisions
