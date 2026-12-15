@@ -36,9 +36,10 @@ fi
 
 log "Today is a birthday; proceeding with full routine"
 
-# Mark that today's run intentionally powered the office TV. The 18:00
-# "ensure off" cron uses this marker and does nothing on non-birthday days.
-printf '%s\n' "$(date '+%F %T')" > "/home/fs/.tv_birthday_on_$(date +%F)"
+# Mark that today's birthday run intentionally powered the office TV. The
+# 18:00 "ensure off" cron uses this shared marker (also written by the daily
+# wall-art wake) and does nothing when neither run requested power-on.
+printf '%s\n' "$(date '+%F %T')" > "/home/fs/.tv_on_$(date +%F)"
 
 # Run hardened TV ON + best-effort YouTube launch
 /usr/bin/env bash /home/fs/homeauto/scripts/tv-on.sh >> /home/fs/homeauto/tv.log 2>&1 || log "tv-on.sh failed (continuing to webhook)"

@@ -1,0 +1,39 @@
+# Daily office Samsung TV wall-art YouTube player
+# NOT birthday-specific: cron runs this every day at 08:00, after the 07:55 wake.
+# The 07:00 birthday routine is a separate job and is not changed by this config.
+
+enabled: true
+
+# Office Samsung TV (UN43NU6900). Identity is verified before any command.
+tv_ip: "192.168.68.82"
+expected_mac: "c0:48:e6:be:03:08"
+expected_model_contains: "NU6900"
+
+# Rotation: avoid replaying any of the last N picks until the list is exhausted.
+# History persists between days so a video is not repeated too often.
+rotation:
+  avoid_last_n: 3
+  history_file: "/home/fs/.office_tv_youtube_history.json"
+  keep_last: 200
+
+# Playback detection via YouTube Lounge events (no fixed timer guess).
+playback:
+  # Ignore stop events for the first N seconds after a video starts.
+  min_play_seconds: 20
+  # A stopped state lasting this long means the video really ended.
+  stopped_grace_seconds: 10
+  # Safety ceiling if no end event arrives (12 hours).
+  max_play_seconds: 43200
+  # Seconds to wait for a now-playing event after play_video.
+  start_wait_seconds: 20
+
+videos:
+  - url: "https://www.youtube.com/watch?v=a3nATRNv0vk&t=22s"
+  - url: "https://www.youtube.com/watch?v=B1H1aqGhnqw&t=116s"
+  - url: "https://www.youtube.com/watch?v=t7uPfnvXMr4"
+  - url: "https://www.youtube.com/watch?v=Jzs8qP060b8"
+  - url: "https://www.youtube.com/watch?v=a3nATRNv0vk"
+  - url: "https://www.youtube.com/watch?v=QV2vXHF9siY&t=21919s"
+  - url: "https://www.youtube.com/watch?v=-izNx8taSgk"
+  - url: "https://www.youtube.com/watch?v=Z4CdOqJRa-k"
+  - url: "https://www.youtube.com/watch?v=tBw39LOPG7g"

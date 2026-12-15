@@ -24,6 +24,7 @@ This document is the handoff/source-of-truth spec for home automation work in th
   - [Status](#status-1)
   - [Steps](#steps-2)
   - [Questions to Answer](#questions-to-answer-2)
+- [Idea 4 — Daily Office TV Wall-Art YouTube Player](#idea-4--daily-office-tv-wall-art-youtube-player)
 - [Change Log](#change-log)
 
 ## Environment / Verified Context
@@ -170,6 +171,28 @@ This is a separate system from the office TV. It never touches the office Samsun
 - Turn off at 18:00 even if a video is mid-play? (Current behavior: yes.)
 - Skip holidays manually, or add a calendar guard later?
 - Migrate to an HA-native automation later, or keep the server cron?
+
+## Idea 4 — Daily Office TV Wall-Art YouTube Player
+
+### Purpose
+Every morning, wake the office Samsung TV early and play a rotating selection of YouTube videos as wall art. This is **not** the birthday routine: the 07:00 birthday job is separate and birthday-gated by `config/birthdays.yaml`.
+
+### Status
+- **Deployed 2026-12-15.** Cron (server, daily):
+  - `55 7 * * * /home/fs/homeauto/scripts/office-tv-wake.sh >> /home/fs/homeauto/office-tv-daily.log 2>&1` — WOL + identity verification + discrete `KEY_POWERON`. The extra 5 minutes give the TV time to wake.
+  - `0 8 * * * /home/fs/homeauto/scripts/office-tv-daily-now.sh >> /home/fs/homeauto/office-tv-daily.log 2>&1` — starts the rotating YouTube player.
+  - `0 18 * * * /home/fs/homeauto/scripts/power-only/tv-off.sh ensure ...` — stops the player (PID + stop file) and sends `KEY_POWEROFF`.
+- **List location:** `config/office-tv-daily.yaml` in this repo; on the server at `/home/fs/homeauto/config/office-tv-daily.yaml`. Edit it there or here and deploy; it is tracked in git.
+- **Played log:** `/home/fs/.office_tv_youtube_history.json` on the server only (not in git). Each pick is timestamped; the last N (`avoid_last_n`, default 3) URLs/video IDs are excluded from the next random pick.
+- **End detection:** the player pairs to the TV's YouTube app via DIAL (`http://192.168.68.82:8080/ws/apps/YouTube`) and uses the YouTube Lounge API (`pyytlounge`) so it advances when the current video actually ends, rather than by timer. `t=` start times are honored via `seek_to`.
+- **Dependency:** `pip3 install --user --break-system-packages pyytlounge` on the server.
+- **Verified live:** three consecutive forced video ends each advanced to a different video, with no repeats; `t=116s` and `t=21919s` start offsets applied correctly.
+
+### Steps
+1. Edit the `videos:` list in `config/office-tv-daily.yaml`.
+2. Deploy: `scp config/office-tv-daily.yaml fs@192.168.68.109:/home/fs/homeauto/config/`.
+3. Restart the running player (or wait for the next 08:00 cron run) to pick up list changes.
+4. Watch `/home/fs/homeauto/office-tv-daily.log` for picks and advances.
 
 ## Change Log
 - 2026-12-09: Created spec. Verified office TV scripts on `fs@192.168.68.109`; verified HA/Jellyfin Docker setup and partial HA entities. Created `/home/fs/tv-birthday.sh` and `/home/fs/birthday-morning.sh` on Linux server (birthday TV + cron-friendly entrypoint). Restructured spec into handoff format with Idea 1/2 standard sections.
