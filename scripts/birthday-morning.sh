@@ -13,12 +13,12 @@ log "Today's date (MM-DD): $today_mmdd"
 
 # Check if today is a birthday by parsing birthdays.yaml
 is_birthday="no"
-if [ -f /home/fs/homeauto/birthdays.yaml ]; then
+if [ -f /home/fs/homeauto/config/birthdays.yaml ]; then
     # Check if today's date appears in any date: entry in the YAML file
     # Format is typically date: "MM-DD" with quotes
-    if grep -q "date: \"${today_mmdd}\"" /home/fs/homeauto/birthdays.yaml 2>/dev/null; then
+    if grep -q "date: \"${today_mmdd}\"" /home/fs/homeauto/config/birthdays.yaml 2>/dev/null; then
         is_birthday="yes"
-    elif grep -q "date: '${today_mmdd}'" /home/fs/homeauto/birthdays.yaml 2>/dev/null; then
+    elif grep -q "date: '${today_mmdd}'" /home/fs/homeauto/config/birthdays.yaml 2>/dev/null; then
         is_birthday="yes"
     fi
 fi
