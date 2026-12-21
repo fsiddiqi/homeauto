@@ -17,3 +17,6 @@ __pycache__/
 
 # Repo-internal
 /homeauto.bak/
+
+# Local script backups
+scripts/backup/

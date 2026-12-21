@@ -56,8 +56,9 @@ ON_MODES = ("PowerOn",)
 OFF_MODES = ("Ready", "DisplayOff", "Headless", "Off")
 
 # The Roku home screen shows up as either the "Roku Dynamic Menu" (type=home)
-# or "Native UI" (id=native-ui, type=appl, ui-location=home).
-HOME_APP_IDS = ("562859", "native-ui")
+# or "Native UI" (id=native-ui, type=appl, ui-location=home). The Backdrops
+# screensaver (id=773622) is also an idle state, not somebody using the TV.
+HOME_APP_IDS = ("562859", "native-ui", "773622")
 
 
 def is_home_app(app):
@@ -74,6 +75,7 @@ def is_home_app(app):
         or app_id in HOME_APP_IDS
         or "screensaver" in app_type
         or "screensaver" in name
+        or "backdrops" in name
     )
 
 
@@ -204,8 +206,10 @@ def pick_item(cfg, api_key, exclude_ids):
     base = str(cfg["jellyfin_url"]).rstrip("/")
     params = {
         "Recursive": "true",
-        "SortBy": "Random",
-        "Limit": "100",
+        # Fetch the whole library and filter locally. A random 100-item sample
+        # can contain zero eligible clips (only ~60 of 882 qualify), which made
+        # runs fail intermittently with "no candidates".
+        "Limit": "5000",
         "IncludeItemTypes": ",".join(
             str(x) for x in (cfg.get("include_item_types") or ["Video"])
         ),
@@ -270,16 +274,24 @@ def pick_item(cfg, api_key, exclude_ids):
     if fresh:
         items = fresh
 
-    item = random.choice(items)
-    state["recent_ids"] = ([item["Id"]] + [x for x in recent if x != item["Id"]])[:50]
+    # Do not touch history here: a failed launch or a video that never starts
+    # must not burn the pick. record_play() commits it once playback is real.
+    return random.choice(items)
+
+
+def record_play(item):
+    """Commit a pick to history only after it actually started playing."""
+    state = load_state()
+    recent = state.get("recent_ids", [])
+    item_id = item.get("Id")
+    state["recent_ids"] = ([item_id] + [x for x in recent if x != item_id])[:50]
     state["last_played"] = {
-        "id": item.get("Id"),
+        "id": item_id,
         "name": item.get("Name"),
         "path": item.get("Path"),
         "ts": datetime.datetime.now().isoformat(),
     }
     save_state(state)
-    return item
 
 
 # --------------------------------------------------------------------------
@@ -338,7 +350,16 @@ def active_app():
     if root is None:
         return None
     app = root.find("app")
-    return dict(app.attrib) if app is not None else None
+    if app is None:
+        return None
+    info = dict(app.attrib)
+    # Roku puts the display name in element text, not a "name" attribute:
+    # <app id="773622" type="appl">Backdrops</app>. Keep both forms so the
+    # in-use check and logs see the real app name.
+    name = (app.text or "").strip()
+    if name:
+        info.setdefault("name", name)
+    return info
 
 
 def media_state():
@@ -351,6 +372,21 @@ def media_state():
         "position_ms": _ms(root.findtext("position")),
         "duration_ms": _ms(root.findtext("duration")),
     }
+
+
+def media_playing(st):
+    """True only for active playback; a clip stuck at its end counts as idle.
+
+    Roku keeps reporting state=play after a video finishes, with position >=
+    duration. Treating that as "in use" made the whole run skip.
+    """
+    if not st or st.get("state") not in (PLAY, PAUSE, BUFFER):
+        return False
+    pos = st.get("position_ms") or 0
+    dur = st.get("duration_ms") or 0
+    if dur > 0 and (pos >= dur - 3000 or pos / dur >= 0.99):
+        return False
+    return True
 
 
 def audio_state():
@@ -485,7 +521,7 @@ def tv_in_use():
     if power_mode() in OFF_MODES:
         return False, "TV is off"
     st = media_state()
-    if st and st["state"] in (PLAY, PAUSE, BUFFER):
+    if media_playing(st):
         return True, f"media {st['state']}"
     app = active_app()
     if app is None:
@@ -514,13 +550,11 @@ def launch_item(item):
 
 def wait_for_start(deadline, timeout=90):
     start = time.time()
-    while time.time() < deadline and time.time() - start < timeout:
+    # deadline is a datetime (end_dt), not a POSIX timestamp.
+    while datetime.datetime.now() < deadline and time.time() - start < timeout:
         st = media_state()
-        if st:
-            if st["state"] in (PLAY, BUFFER) and (st["duration_ms"] or 0) > 0:
-                return "playing", st
-            if st["state"] == PLAY:
-                return "playing", st
+        if media_playing(st):
+            return "playing", st
         # After the app has had time to open, a non-Jellyfin foreground app
         # means somebody else is using the TV.
         if time.time() - start > 15:
@@ -537,15 +571,17 @@ def monitor(deadline):
     last_pos = 0
     last_dur = 0
     paused_since = None
+    buffering_since = None
     closed_polls = 0
     last_device_check = 0.0
     off_checks = 0
     away_checks = 0
 
     while True:
-        now = time.time()
-        if now >= deadline:
+        # deadline is a datetime (end_dt), not a POSIX timestamp.
+        if datetime.datetime.now() >= deadline:
             return "end_time", None
+        now = time.time()
 
         if now - last_device_check >= 10:
             last_device_check = now
@@ -582,24 +618,37 @@ def monitor(deadline):
         if state == PLAY:
             saw_play = True
             paused_since = None
+            buffering_since = None
             closed_polls = 0
             if dur:
                 # A different duration means the app auto-advanced to a new
                 # item; start position tracking over for it.
                 if last_dur and abs(dur - last_dur) > 10000:
                     last_pos = pos
+                elif pos < last_pos - 10000:
+                    # Replay / backward seek: drop the old high-water mark so
+                    # the next poll does not falsely declare "finished".
+                    last_pos = pos
                 last_dur = dur
+            else:
+                last_dur = 0
             last_pos = max(last_pos, pos)
             if dur > 0 and pos >= dur - 3000:
                 return "finished", st
         elif state == BUFFER:
             paused_since = None
+            if buffering_since is None:
+                buffering_since = now
+            elif now - buffering_since >= 90:
+                return "buffer_stall", st
         elif state == PAUSE:
+            buffering_since = None
             if paused_since is None:
                 paused_since = now
             elif now - paused_since >= 20:
                 return "paused", st
         elif state in ("close", "none", "idle", "unknown"):
+            buffering_since = None
             if saw_play:
                 near_end = last_dur > 0 and (
                     last_pos >= last_dur - 20000
@@ -829,6 +878,7 @@ def main(argv=None):
             continue
 
         failures = 0
+        record_play(item)
         reason, _ = monitor(end_dt)
         log(f"playback ended: {reason}")
 
