@@ -1,0 +1,32 @@
+# Jellyfin audit evidence · 2026-12-31
+
+The two independent inspections agreed on all 892 Jellyfin IDs. [Machine-readable comparison](inspection-comparison.json) · [homeauto](https://github.com/fsiddiqi/homeauto/commit/fccf684) · [hvid](https://github.com/fsiddiqi/hvid-home-movie-pipeline/commit/d90dff4)
+
+| Check | Result | Interpretation |
+|---|---|---|
+| Paginated inventory and action rows | 892 distinct IDs, 892 dispositions, 0 inaccessible | All records reconciled |
+| Library safety | 1,317 paths before and after, identical size and nanosecond mtime snapshot | Source tree metadata unchanged |
+| Zero-byte files | 312 DV files in five clip folders | None eligible. Investigate before inferring lost footage |
+| Container probes | 89 MOV/MP4/M4V, 6 external references | All six reference movies failed local decoding. Three were in the old rotation |
+| Duplicate candidates | 40 matching nonempty pairs by size and end samples | 39 pairs survived full SHA-256. A byte comparison independently rejected the false pair and confirmed the sole eligible MP4 pair |
+| Frame rotation | 63 before, 60 after project exclusion | Historical timeouts on these IDs drop from 7 to 1 in replay. No production trial yet |
+| Historical finishes | 57 of 60 IDs have a logged finish | A player log cannot prove the screen displayed the video |
+| Viewing exports for the five folders with empty DV files | Three eligible exports and two longer exports decoded successfully | Valid exports do not establish recovery of every original frame |
+
+## Decode checkpoint
+
+At 10:55 Eastern 23 of 60 eligible files had passed software decoding. The comparison above excludes decode results. Full companion decode parity and seven live runs remain open.
+
+## Reproduce on the server
+
+Run from ~/homeauto-dev. The private reports stay outside Git. The first command checks snapshot paths, sizes and modification times. The second verifies per-ID differences. The third reads the current run's atomic progress file.
+
+```sh
+bash ~/hvid-dev/scripts/compare_snapshots.sh ~/homeauto-reports/hvid-comparison-v1/{before,after}.json
+python3 scripts/maintenance/jellyfin/compare_reports.py ~/homeauto-reports/jellyfin-20261231-inspection ~/homeauto-reports/hvid-comparison-v1/imported --inspect-only
+python3 -c 'import json,collections,pathlib; d=json.loads((pathlib.Path.home()/"homeauto-audit-20261231/validation.json").read_text()); print(len(d),"/ 60",dict(collections.Counter(d.values())))'
+HVID_REPO=~/hvid-dev python3 -m unittest discover -s tests -v
+(cd ~/hvid-dev && python3 -m unittest discover -s tests -v)
+```
+
+At this checkpoint 17 homeauto tests and 3 hvid tests passed. No deployment, TV commands, library refresh or source file edits were performed.

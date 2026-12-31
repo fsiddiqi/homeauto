@@ -94,3 +94,11 @@ The first command probes and hashes without decoding. The second also decodes us
 Keep standalone mode available while comparing the two paths. Check counts, IDs, probe outcomes, duplicate groups and full decode decisions on the same snapshot before retiring it. No report is automatically used by the TV.
 
 Run the optional cross-repository test with `HVID_REPO="$HOME/hvid-dev" python3 -m unittest discover -s tests -v`. It generates a synthetic two-minute clip and starts a temporary loopback HTTP server. It never reads the production token or uses the real media mount.
+
+### Compare completed reports
+
+```sh
+python3 scripts/maintenance/jellyfin/compare_reports.py "$BASELINE" "$JOINED" --inspect-only
+```
+
+Set BASELINE to a completed standalone full report and JOINED to the imported report directory. Both must contain run.json, summary.json and inventory.json. Use the same log window and snapshot. Omit --inspect-only to require full mode and compare decode outcomes and dispositions too. Pass the same extra IDs to both runs. A clean comparison exits 0 and prints zero differences. Nonzero means differences or invalid inputs.

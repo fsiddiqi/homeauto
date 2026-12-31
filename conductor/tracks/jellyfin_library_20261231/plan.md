@@ -15,5 +15,5 @@
 
 ## Companion repository parity
 - [x] Test a synthetic two-minute clip through request, decode and import. Reject stale, missing or duplicate rows.
-- [ ] Compare probe and duplicate outcomes against the independent audit on the same archive.
+- [x] Compare probe and duplicate outcomes against the independent audit on the same archive.
 - [ ] Compare full decode outcomes before removing the standalone implementation.

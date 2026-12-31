@@ -131,3 +131,17 @@ class Bridge(unittest.TestCase):
                 self.read(rows)
         with self.assertRaises(ValueError):
             self.read([self.row], "inspect")
+
+
+class ReportComparison(unittest.TestCase):
+    def test_comparison_scope(self):
+        from compare_reports import compare
+        row = dict(path="a", fingerprint={}, probe="no_external_warning", eligible=True,
+                   player={}, transcode_logs={}, identical_ids=["b", "c"], decode="complete",
+                   status="pending review", reason="local decode only")
+        a = {"a": row}
+        b = {"a": dict(row, identical_ids=["c", "b"], decode="not_tested")}
+        self.assertEqual(compare(a, b)["decode"], 1)
+        self.assertFalse(any(compare(a, b, inspect_only=True).values()))
+        self.assertEqual(compare(a, {})["missing"], 1)
+        self.assertEqual(compare({}, b)["added"], 1)
