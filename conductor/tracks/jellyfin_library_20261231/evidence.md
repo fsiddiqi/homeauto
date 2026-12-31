@@ -32,3 +32,7 @@ HVID_REPO=~/hvid-dev python3 -m unittest discover -s tests -v
 ```
 
 At this checkpoint 17 homeauto tests and 3 hvid tests passed. No deployment, TV commands, library refresh or source file edits were performed.
+
+## Catalogue validation
+
+The first catalogue admits 56 of the 60 decoded candidates. Three have no recorded finish. One of the two byte-identical candidates is superseded by its preferred copy. A fresh Jellyfin query and local fingerprint check matched all 56 entries. The normal Python entry point selected from the catalogue in dry-run mode. The 20-test suite exercised duplicate preference, distinct same-title events, missing and stale sources, and the empty catalogue wake guard. Live Roku acceptance remains open.

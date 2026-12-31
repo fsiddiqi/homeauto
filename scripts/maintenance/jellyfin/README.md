@@ -102,3 +102,15 @@ python3 scripts/maintenance/jellyfin/compare_reports.py "$BASELINE" "$JOINED" --
 ```
 
 Set BASELINE to a completed standalone full report and JOINED to the imported report directory. Both must contain run.json, summary.json and inventory.json. Use the same log window and snapshot. Omit --inspect-only to require full mode and compare decode outcomes and dispositions too. Pass the same extra IDs to both runs. A clean comparison exits 0 and prints zero differences. Nonzero means differences or invalid inputs.
+
+## Build and preview the dining frame catalogue
+
+Use a completed full report. Set REPORT to its private directory.
+
+```sh
+python3 scripts/maintenance/jellyfin/build_catalogue.py "$REPORT" "$REPORT/catalogue"
+```
+
+The catalogue requires a decode pass and a logged finish. For byte-identical copies, it prefers a restored MP4, then the copy with more logged finishes. Equal titles never determine identity. If the output directory already exists, choose a new child directory.
+
+Set catalogue_file in a private copy of dining-frame.yaml to the generated absolute catalogue.json path. Set catalogue_media_root if the host mount differs from /media/Media. Preview with DINING_FRAME_CONFIG pointing to that YAML and run `python3 scripts/dining-frame-daily.py --dry-run` from the same checkout. Catalogue mode checks current Jellyfin filters, item ID, path, runtime, size, modification time and sampled bytes. A missing catalogue or empty eligible set causes the routine to exit before wake. To return to phase 1 selection, remove catalogue_file from the private configuration and retain the iMovie path exclusion.

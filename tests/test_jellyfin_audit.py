@@ -145,3 +145,62 @@ class ReportComparison(unittest.TestCase):
         self.assertFalse(any(compare(a, b, inspect_only=True).values()))
         self.assertEqual(compare(a, {})["missing"], 1)
         self.assertEqual(compare({}, b)["added"], 1)
+
+
+class Catalogue(unittest.TestCase):
+    def test_distinct_events_and_preferred_copy(self):
+        from build_catalogue import build
+        from copy import deepcopy
+
+        def row(key, path, **values):
+            return dict(id=key, path=path, eligible=True, decode="complete",
+                        runtime_ticks=60000000, probe="no_external_warning",
+                        player={"finished": 1}, status="verified playable", identical_ids=[],
+                        fingerprint=dict(size=4, mtime_ns=1, sample_sha256="a"*64)) | values
+
+        source = row("source", "/media/Example.mp4", identical_ids=["restored"])
+        source["fingerprint"]["sha256"] = "b"*64
+        restored = deepcopy(source) | dict(id="restored", path="/media/Restored/MP4/Example.mp4",
+                                           identical_ids=["source"])
+        other = row("other", "/media/Another Event/Example.mp4")
+        unseen = row("unseen", "/media/Unseen.mp4", player={})
+        self.assertEqual(set(build([source, restored, other, unseen])["entries"]),
+                         {"restored", "other"})
+
+    def test_stale_and_missing_entries(self):
+        from unittest.mock import patch
+        frame = audit.FRAME
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            media = folder / "media"
+            media.mkdir()
+            path = media / "example.mp4"
+            path.write_bytes(b"test")
+            item = dict(Id="a", Path="/media/example.mp4", RunTimeTicks=120000000)
+            fp = audit.fingerprint(media, item)
+            catalogue = folder / "catalogue.json"
+            catalogue.write_text(json.dumps(dict(schema="dining-frame-catalogue/v1", entries={
+                "a": dict(path=item["Path"], runtime_ticks=item["RunTimeTicks"], **fp)})))
+            cfg = dict(jellyfin_url="test", catalogue_file=str(catalogue),
+                       catalogue_media_root=str(media))
+            pick = frame["pick_item"]
+            with patch.dict(pick.__globals__, http_json=lambda *_: {"Items": [item]},
+                            load_state=lambda: {}, log=lambda _: None):
+                self.assertEqual(pick(cfg, "fake", set()), item)
+                stat = path.stat()
+                path.write_bytes(b"edit")
+                import os
+                os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertIsNone(pick(cfg, "fake", set()))
+                catalogue.unlink()
+                self.assertIsNone(pick(cfg, "fake", set()))
+
+    def test_empty_catalogue_prevents_wake(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        run = audit.FRAME["run_session"]
+        wake = Mock()
+        with patch.dict(run.__globals__, pick_item=lambda *_: None, wake_tv=wake):
+            self.assertEqual(run({"catalogue_file": "empty"}, SimpleNamespace(), "fake",
+                                 False, None, None), 1)
+        wake.assert_not_called()

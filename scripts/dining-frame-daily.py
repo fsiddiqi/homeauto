@@ -24,8 +24,10 @@ Behaviour:
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
+from pathlib import Path
 import random
 import re
 import socket
@@ -232,6 +234,38 @@ def eligible_items(cfg, items):
     return items
 
 
+def catalogue_items(cfg, items):
+    with open(cfg["catalogue_file"]) as handle:
+        catalogue = json.load(handle)
+    if catalogue["schema"] != "dining-frame-catalogue/v1":
+        raise ValueError("unsupported catalogue schema")
+    entries = catalogue["entries"]
+    root = Path(cfg.get("catalogue_media_root") or "/media/Media").resolve()
+    matched = []
+    for item in items:
+        entry = entries.get(item["Id"])
+        if (not entry or entry["path"] != item.get("Path")
+                or entry["runtime_ticks"] != item.get("RunTimeTicks")):
+            continue
+        try:
+            rel = Path(entry["path"]).relative_to("/media")
+            path = (root / rel).resolve()
+            if not path.is_relative_to(root) or not path.is_file():
+                continue
+            with path.open("rb") as source:
+                stat = os.fstat(source.fileno())
+                if (stat.st_size, stat.st_mtime_ns) != (entry["size"], entry["mtime_ns"]):
+                    continue
+                head = source.read(65536)
+                source.seek(max(0, stat.st_size - 65536))
+                digest = hashlib.sha256(head + source.read(65536)).hexdigest()
+                if digest == entry["sample_sha256"]:
+                    matched.append(item)
+        except (OSError, ValueError):
+            continue
+    return matched
+
+
 def pick_item(cfg, api_key, exclude_ids):
     """Pick one filtered random item and remember it in the state file."""
     base = str(cfg["jellyfin_url"]).rstrip("/")
@@ -263,6 +297,15 @@ def pick_item(cfg, api_key, exclude_ids):
         return None
 
     items = eligible_items(cfg, items)
+    if cfg.get("catalogue_file"):
+        try:
+            items = catalogue_items(cfg, items)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            log("cannot read dining frame catalogue")
+            return None
+        if not items:
+            log("catalogue has no current eligible entries")
+            return None
     items = [i for i in items if i.get("Id") not in exclude_ids]
 
     if not items:
@@ -827,6 +870,11 @@ def main(argv=None):
 
 
 def run_session(cfg, args, api_key, loop, end_dt, now):
+    first = None
+    if cfg.get("catalogue_file"):
+        first = pick_item(cfg, api_key, set())
+        if first is None:
+            return 1
     if not wake_tv(cfg):
         return 1
 
@@ -852,7 +900,8 @@ def run_session(cfg, args, api_key, loop, end_dt, now):
             end_reached = True
             break
 
-        item = pick_item(cfg, api_key, exclude)
+        item = first or pick_item(cfg, api_key, exclude)
+        first = None
         if not item:
             log("no playable candidates; giving up")
             return 1
