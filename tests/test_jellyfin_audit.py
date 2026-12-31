@@ -1,0 +1,100 @@
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "maintenance" / "jellyfin"))
+import jellyfin_audit as audit
+
+
+def page(count, *ids):
+    return {"TotalRecordCount": count, "Items": [{"Id": key} for key in ids]}
+
+
+class Audit(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_more_than_one_page(self):
+        fetch = Mock(side_effect=[page(3, "a", "b"), page(3, "c")])
+        self.assertEqual(len(audit.pages(fetch)), 3)
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [0, 2])
+        self.assertEqual(audit.pages(lambda _: page(0)), [])
+
+    def test_incomplete_scans_fail_closed(self):
+        for last in [page(2), page(2, "a"), page(3, "b"), page(2, "b", "c")]:
+            with self.subTest(last=last), self.assertRaises(ValueError):
+                audit.pages(Mock(side_effect=[page(2, "a"), last]))
+
+    def test_duplicates_and_unavailable(self):
+        items = []
+        for name, mid in [("a", b"a"), ("b", b"b"), ("c", b"a"), ("empty", None),
+                          ("missing", None), ("../outside", None)]:
+            if mid:
+                (self.root / name).write_bytes(b"x"*65536 + mid + b"y"*65536)
+            items.append(dict(Id=name, Name="same title", Path="/media/" + name))
+        (self.root / "empty").touch()
+        prints = {i["Id"]: audit.fingerprint(self.root, i) for i in items}
+        audit.duplicates(items, self.root, prints)
+        rows = audit.inventory(items, {"a"}, prints, {}, {}, {}, {})
+        self.assertEqual(rows[0]["identical_ids"], ["c"])
+        self.assertEqual(rows[1]["identical_ids"], [])
+        self.assertEqual(rows[3]["reason"], "zero-byte file")
+        self.assertEqual(rows[4]["reason"], "source unavailable")
+        self.assertEqual(rows[5]["reason"], "source unavailable")
+        audit.report(self.root, rows)
+        actions = json.loads((self.root / "actions.json").read_text())
+        self.assertEqual([r["id"] for r in rows], [r["id"] for r in actions])
+        (self.root / "a").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            audit.check_sources(items, self.root, prints)
+
+    def test_launch_is_not_playback(self):
+        history = audit.playback_history([
+            "selected: video (0.2 min, id=abc)", "launch status=200",
+            "video did not start (timeout)", "playback ended: finished",
+            "selected: other (0.2 min, id=def)", "launch status=200"])
+        self.assertEqual(history["abc"], {"timeout": 1})
+        self.assertNotIn("def", history)
+        item = {"fingerprint": {"size": 5}, "probe": "no_external_warning",
+                "decode": "complete", "player": history["abc"], "identical_ids": []}
+        self.assertEqual(audit.decision(item)[0], "pending review")
+        item.update(player={"finished": 1}, probe="external_reference")
+        self.assertEqual(audit.decision(item)[0], "broken or dependent")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_real_decoder(self):
+        clip = self.root / "fixture.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=size=64x64:duration=1", "-c:v", "mpeg4", str(clip)], check=True)
+        self.assertEqual(audit.probe(clip), "no_external_warning")
+        self.assertEqual(audit.decode(clip), "complete")
+        clip.write_bytes(clip.read_bytes()[:80])
+        self.assertEqual(audit.decode(clip), "decode_error")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
+    def test_full_manual_command(self):
+        clip = self.root / "media" / "example.mp4"
+        clip.parent.mkdir()
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=size=64x64:duration=1", "-c:v", "mpeg4", str(clip)], check=True)
+        out = self.root / "report"
+        item = dict(Id="abc", Path="/media/example.mp4", RunTimeTicks=100000000)
+        args = ["audit", "--media-root", str(clip.parent), "--output", str(out),
+                "--frame-log", str(self.root / "unavailable.log"),
+                "--server-logs", str(self.root / "logs")]
+        from unittest.mock import patch
+        with patch.object(sys, "argv", args), patch.object(audit, "snapshot", return_value=[item]), \
+                patch("builtins.print"):
+            audit.main()
+            with self.assertRaises(SystemExit), patch("sys.stderr"):
+                audit.main()
+        self.assertTrue(json.loads((out / "run.json").read_text())["complete"])
+        self.assertEqual(json.loads((out / "inventory.json").read_text())[0]["decode"], "complete")
+        self.assertEqual((out / "actions.json").stat().st_mode & 0o777, 0o600)

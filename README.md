@@ -1,5 +1,7 @@
 # Jellyfin DV Home-Movie Restoration — Complete
 
+[Manual maintenance tools](scripts/maintenance/README.md) · [Run the read-only Jellyfin cleanup audit](scripts/maintenance/jellyfin/README.md)
+
 ## What Was Restored
 
 **370 raw DV clips** from **13 iMovie projects** (~69.7 GB) on the Jellyfin server (`fs@192.168.68.109`) have been rebuilt into **14 continuous tapes**.

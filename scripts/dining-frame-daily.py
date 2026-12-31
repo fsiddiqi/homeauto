@@ -201,6 +201,37 @@ def _ext(item):
     return (item.get("Path") or "").lower().rsplit(".", 1)[-1]
 
 
+def eligible_items(cfg, items):
+    """Shared static filters for the player and read-only inventory."""
+    exts = [str(x).lower().lstrip(".") for x in (cfg.get("include_extensions") or [])]
+    if exts:
+        items = [i for i in items if _ext(i) in exts]
+
+    excludes = [
+        str(x).lower()
+        for x in (cfg.get("exclude_path_contains") or [])
+        if str(x).strip()
+    ]
+    if excludes:
+        items = [
+            i
+            for i in items
+            if not any(x in (i.get("Path") or "").lower() for x in excludes)
+        ]
+
+    min_sec = float(cfg.get("min_duration_seconds") or 0)
+    if min_sec > 0:
+        min_ticks = int(min_sec * 10_000_000)
+        items = [i for i in items if (i.get("RunTimeTicks") or 0) >= min_ticks]
+
+    max_min = int(cfg.get("max_duration_minutes") or 0)
+    if max_min > 0:
+        max_ticks = max_min * 60 * 10_000_000
+        items = [i for i in items if (i.get("RunTimeTicks") or 0) <= max_ticks]
+
+    return items
+
+
 def pick_item(cfg, api_key, exclude_ids):
     """Pick one filtered random item and remember it in the state file."""
     base = str(cfg["jellyfin_url"]).rstrip("/")
@@ -231,40 +262,11 @@ def pick_item(cfg, api_key, exclude_ids):
         log("Jellyfin returned no items (check parent_id / user id / API key)")
         return None
 
-    exts = [str(x).lower().lstrip(".") for x in (cfg.get("include_extensions") or [])]
-    if exts:
-        items = [i for i in items if _ext(i) in exts]
-
-    excludes = [
-        str(x).lower()
-        for x in (cfg.get("exclude_path_contains") or [])
-        if str(x).strip()
-    ]
-    if excludes:
-        items = [
-            i
-            for i in items
-            if not any(x in (i.get("Path") or "").lower() for x in excludes)
-        ]
-
-    min_sec = float(cfg.get("min_duration_seconds") or 0)
-    if min_sec > 0:
-        min_ticks = int(min_sec * 10_000_000)
-        items = [i for i in items if (i.get("RunTimeTicks") or 0) >= min_ticks]
-
-    max_min = int(cfg.get("max_duration_minutes") or 0)
-    if max_min > 0:
-        max_ticks = max_min * 60 * 10_000_000
-        items = [i for i in items if (i.get("RunTimeTicks") or 0) <= max_ticks]
-
+    items = eligible_items(cfg, items)
     items = [i for i in items if i.get("Id") not in exclude_ids]
 
     if not items:
-        log(
-            "no candidates after filters "
-            f"(extensions={exts or 'any'}, min_seconds={min_sec or 'any'}, "
-            f"max_minutes={max_min or 'any'}, excluded_paths={excludes or 'none'})"
-        )
+        log("no candidates after filters and session exclusions")
         return None
 
     state = load_state()
