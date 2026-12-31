@@ -12,3 +12,8 @@
 - [ ] Review duplicate groups and preferred copies. Generate a private catalogue and proposed actions without changing source files.
 - [ ] Test selection against that catalogue in dry run, including missing, stale and empty inputs. Verify AC4.
 - [ ] Enable the validated selector after review, document rollback and compare seven scheduled runs with baseline. Verify AC5.
+
+## Companion repository parity
+- [x] Test a synthetic two-minute clip through request, decode and import. Reject stale, missing or duplicate rows.
+- [ ] Compare probe and duplicate outcomes against the independent audit on the same archive.
+- [ ] Compare full decode outcomes before removing the standalone implementation.

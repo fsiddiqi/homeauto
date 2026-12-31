@@ -12,6 +12,8 @@ import runpy
 import subprocess
 import urllib.parse
 
+from archive_bridge import import_evidence, request_for
+
 REPO = Path(__file__).resolve().parents[3]
 FRAME = runpy.run_path(str(REPO / "scripts/dining-frame-daily.py"))
 
@@ -262,11 +264,23 @@ def run(args, out):
     eligible = {i["Id"] for i in FRAME["eligible_items"](cfg, items)}
     if set(args.extra_id) - {i["Id"] for i in items}:
         raise ValueError("unknown extra ID")
-    prints = {i["Id"]: fingerprint(root, i, sample=not args.quick) for i in items}
+    local_checks = not (args.quick or args.request_only or args.archive_report)
+    prints = {i["Id"]: fingerprint(root, i, sample=local_checks or bool(args.archive_report)) for i in items}
     if not any("size" in fp for fp in prints.values()):
         raise ValueError("empty scan or no accessible sources, check media root")
     probes, decodes = {}, {}
-    if not args.quick:
+    if args.request_only or args.archive_report:
+        request = request_for(items, eligible.union(args.extra_id), prints)
+        if args.request_only:
+            save(out / "request.json", request)
+            return {"requested": len(items)}
+        evidence = json.loads(args.archive_report.read_text())
+        imported, probes, decodes = import_evidence(items, request, evidence)
+        if any(fp.get("sample_sha256") != imported[key]["sample_sha256"]
+               for key, fp in prints.items()):
+            raise ValueError("source sample mismatch, regenerate report")
+        prints = imported
+    if local_checks:
         print("Probing containers and hashing possible duplicates", flush=True)
         probes = probe_containers(items, root)
         duplicates(items, root, prints)
@@ -293,7 +307,10 @@ def run(args, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="new private directory outside Git")
-    parser.add_argument("--quick", action="store_true", help="metadata, stat and logs only")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--request-only", action="store_true", help="write a private hvid request")
+    mode.add_argument("--archive-report", type=Path, help="use a local hvid evidence report")
+    mode.add_argument("--quick", action="store_true", help="metadata, stat and logs only")
     parser.add_argument("--extra-id", action="append", default=[],
                         help="additional Jellyfin ID to decode, repeat as needed")
     parser.add_argument("--media-root", type=Path, default=Path("/media/Media"),
@@ -314,11 +331,15 @@ def main():
         parser.error("output must be separate from library and server logs")
     out.mkdir(parents=True, mode=0o700)
     print(f"Private reports: {out}", flush=True)
-    status = dict(mode="quick" if args.quick else "full", started=start.isoformat(),
+    mode_name = ("quick" if args.quick else "request" if args.request_only
+                 else "import" if args.archive_report else "full")
+    status = dict(mode=mode_name, started=start.isoformat(),
                   complete=False, frame_log=args.frame_log.is_file(),
                   server_log_directory=args.server_logs.is_dir())
     save(out / "run.json", status)
     summary = run(args, out)
+    if args.archive_report:
+        status["evidence_mode"] = json.loads(args.archive_report.read_text())["mode"]
     status.update(complete=True, finished=datetime.now(timezone.utc).isoformat())
     save(out / "run.json", status)
     print(json.dumps(summary, indent=2))

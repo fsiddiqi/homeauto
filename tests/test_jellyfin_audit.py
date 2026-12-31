@@ -98,3 +98,36 @@ class Audit(unittest.TestCase):
         self.assertTrue(json.loads((out / "run.json").read_text())["complete"])
         self.assertEqual(json.loads((out / "inventory.json").read_text())[0]["decode"], "complete")
         self.assertEqual((out / "actions.json").stat().st_mode & 0o777, 0o600)
+
+
+class Bridge(unittest.TestCase):
+    def setUp(self):
+        from archive_bridge import request_for
+        self.items = [dict(Id="private-id", Path="/media/movie.mp4")]
+        self.request = request_for(self.items, {"private-id"},
+                                   {"private-id": dict(size=128, mtime_ns=456)})
+        self.row = dict(path="movie.mp4", size=128, mtime_ns=456, probe="no_external_warning",
+                        sample_sha256="c"*64, decode="complete")
+
+    def read(self, rows, mode="full"):
+        from archive_bridge import import_evidence
+        return import_evidence(self.items, self.request,
+                               dict(schema="media-evidence/v1", files=rows, mode=mode))
+
+    def test_private_roundtrip(self):
+        self.assertNotIn("private-id", json.dumps(self.request))
+        self.assertNotIn("/media/", json.dumps(self.request))
+        _, _, outcomes = self.read([self.row])
+        self.assertEqual(outcomes, {"private-id": "complete"})
+        _, _, outcomes = self.read([dict(self.row, decode="not_tested")], "inspect")
+        self.assertEqual(outcomes, {"private-id": "not_tested"})
+
+    def test_reject_mismatched_report(self):
+        for rows in ([], [self.row, self.row], [dict(self.row, mtime_ns=457)],
+                     [dict(self.row, path="../movie.mp4")], [dict(self.row, probe="not_tested")],
+                     [dict(self.row, sample_sha256="bad")], [dict(self.row, decode="not_tested")],
+                     [dict(self.row, sha256="a"*64)]):
+            with self.assertRaises(ValueError):
+                self.read(rows)
+        with self.assertRaises(ValueError):
+            self.read([self.row], "inspect")

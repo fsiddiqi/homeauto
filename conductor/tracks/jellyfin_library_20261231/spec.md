@@ -23,3 +23,7 @@ Produce a private machine-readable inventory, proposed actions manifest and aggr
 ## Boundaries
 
 No deletion, relocation, conversion, library rebuild or metadata edits. No office TV changes or Roku session recovery work. Keep the existing selector available for rollback. See [plan](plan.md) and [acceptance criteria](acceptance.md).
+
+## Repository boundary
+
+The [home movie pipeline](https://github.com/fsiddiqi/hvid-home-movie-pipeline/tree/dev) owns archive probes, duplicate checks, decoding and opt-in staging. This repository owns Jellyfin access, player evidence and selection. The [manual runbook](../../../scripts/maintenance/jellyfin/README.md) covers the private media-request/v1 and media-evidence/v1 exchange. Compare evidence on identical inputs before retiring the standalone audit. The frame never automatically consumes an audit report.

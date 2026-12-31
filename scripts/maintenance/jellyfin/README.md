@@ -75,3 +75,22 @@ PY
 - **actions.json** is a review queue. Keep all originals. Check zero-byte files against masters and backups, prefer self-contained exports over reference movies, and review duplicate sets before selecting a preferred copy. Never use this report as a deletion list.
 
 Run offline regression tests with `python3 -m unittest discover -s tests -v`. See the [track](../../../conductor/tracks/jellyfin_library_20261231/spec.md) for the separate catalogue and live validation steps.
+
+## Joint audit with the home movie pipeline
+
+Run from the homeauto dev checkout and pass a trusted [hvid dev checkout](https://github.com/fsiddiqi/hvid-home-movie-pipeline/tree/dev). The second repository supplies file checks. This one supplies Jellyfin metadata, playback history and rotation policy. Both stay local. Use one of the following commands.
+
+```sh
+scripts/maintenance/jellyfin/run_with_hvid.sh "$HOME/hvid-dev" --inspect-only
+ionice -c 3 nice -n 15 scripts/maintenance/jellyfin/run_with_hvid.sh "$HOME/hvid-dev"
+```
+
+The first command probes and hashes without decoding. The second also decodes using one worker. Each creates a new private ~/homeauto-reports/joined-UTC directory. The final inventory is in its joined subdirectory. Use the final run.json there to check completion. A completed request alone only proves export. Set MEDIA_ROOT to override the host path corresponding to /media. Use the individual commands below for custom configuration or log paths.
+
+1. Export with `python3 scripts/maintenance/jellyfin/jellyfin_audit.py --request-only`. Note the printed path. Only relative paths, file sizes, modification times and decode flags enter request.json.
+2. Follow the [hvid audit instructions](https://github.com/fsiddiqi/hvid-home-movie-pipeline/blob/dev/README.md) with source_dir set to the same host media root. Do not use a nested library folder.
+3. Import with `python3 scripts/maintenance/jellyfin/jellyfin_audit.py --archive-report "$WORK/evidence.json"` after setting WORK to the directory containing the evidence. Use the same --config, --media-root and --extra-id values as export. Incomplete, stale or mismatched inputs abort the import. A changed path or source needs a new request. Samples are checked locally, so unchanged file metadata alone is insufficient.
+
+Keep standalone mode available while comparing the two paths. Check counts, IDs, probe outcomes, duplicate groups and full decode decisions on the same snapshot before retiring it. No report is automatically used by the TV.
+
+Run the optional cross-repository test with `HVID_REPO="$HOME/hvid-dev" python3 -m unittest discover -s tests -v`. It generates a synthetic two-minute clip and starts a temporary loopback HTTP server. It never reads the production token or uses the real media mount.
