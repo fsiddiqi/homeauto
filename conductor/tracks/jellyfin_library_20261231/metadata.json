@@ -1,0 +1,8 @@
+{
+  "track_id": "jellyfin_library_20261231",
+  "type": "feature",
+  "status": "new",
+  "created_at": "2026-12-31T15:10:40.101607+00:00",
+  "updated_at": "2026-12-31T15:10:40.101607+00:00",
+  "description": "Audit the Jellyfin home movie library and separate dining frame playback from archival media."
+}
