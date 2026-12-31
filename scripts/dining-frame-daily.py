@@ -525,7 +525,7 @@ def tv_in_use():
         return True, f"media {st['state']}"
     app = active_app()
     if app is None:
-        return False, "active app unknown"
+        return True, "active app unknown"
     if is_home_app(app):
         return False, "home screen / screensaver"
     if str(app.get("id")) == JELLYFIN_CHANNEL:
@@ -562,6 +562,8 @@ def wait_for_start(deadline, timeout=90):
             if app and not is_home_app(app) and str(app.get("id")) != JELLYFIN_CHANNEL:
                 return "taken_over", st
         time.sleep(2)
+    if datetime.datetime.now() >= deadline:
+        return "end_time", None
     return "timeout", media_state()
 
 
@@ -668,7 +670,9 @@ def still_ours():
     if power_mode() in OFF_MODES:
         return True
     app = active_app()
-    if app is None or is_home_app(app):
+    if app is None:
+        return False
+    if is_home_app(app):
         return True
     return str(app.get("id")) == JELLYFIN_CHANNEL
 
@@ -807,11 +811,20 @@ def main(argv=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            lock.close()
             log("another run is already active; exiting")
             return 0
     except ImportError:
         lock = None
 
+    try:
+        return run_session(cfg, args, api_key, loop, end_dt, now)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def run_session(cfg, args, api_key, loop, end_dt, now):
     if not wake_tv(cfg):
         return 1
 
@@ -840,7 +853,7 @@ def main(argv=None):
         item = pick_item(cfg, api_key, exclude)
         if not item:
             log("no playable candidates; giving up")
-            break
+            return 1
 
         ticks = item.get("RunTimeTicks") or 0
         log(
@@ -855,7 +868,7 @@ def main(argv=None):
             log(f"launch failed (status={status}); failures={failures}")
             if failures >= 3:
                 log("3 launch failures; giving up")
-                break
+                return 1
             time.sleep(5)
             continue
 
@@ -873,16 +886,16 @@ def main(argv=None):
             log(f"video did not start ({started}); failures={failures}")
             if failures >= 3:
                 log("3 playback failures; giving up")
-                break
+                return 1
             time.sleep(5)
             continue
 
-        failures = 0
         record_play(item)
         reason, _ = monitor(end_dt)
         log(f"playback ended: {reason}")
 
         if reason == "finished":
+            failures = 0
             if not loop:
                 break
             time.sleep(3)
@@ -900,12 +913,13 @@ def main(argv=None):
         log(f"playback problem ({reason}); failures={failures}")
         if failures >= 3:
             log("3 playback failures; giving up")
-            break
+            return 1
         time.sleep(3)
 
     if end_reached and not backed_off and cfg.get("turn_off_at_end", True) and not args.no_off:
         if still_ours():
-            power_off_tv()
+            if not power_off_tv():
+                return 1
         else:
             log("someone else is using the TV; leaving it on")
     else:

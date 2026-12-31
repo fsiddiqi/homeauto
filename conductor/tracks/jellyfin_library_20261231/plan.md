@@ -1,8 +1,8 @@
 # Implementation plan
 
 ## Phase 1 — Immediate exclusion
-- [ ] Capture the current selection set and add regression fixtures for the three project paths, standalone MOVs and restored MP4.
-- [ ] Append the exclusion and compare before and after sets offline. Verify AC1.
+- [x] Capture the current selection set and add regression fixtures for the three project paths, standalone MOVs and restored MP4.
+- [x] Append the exclusion and compare before and after sets offline. Verify AC1.
 
 ## Phase 2 — Read-only inventory
 - [ ] Test pagination, missing metadata, inaccessible media and duplicate IDs.

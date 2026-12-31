@@ -209,7 +209,7 @@ cmd_on() {
   [ "$do_mark" -eq 1 ] && mark_on
   if [ "$do_yt" -eq 1 ]; then
     sleep 5
-    ip="$(resolve_tv_ip)" || ip="$(resolve_tv_ip || true)"
+    ip="$(resolve_tv_ip)" || return 1
     if launch_youtube "$ip"; then log "YouTube launch sent to $ip"; else log "WARN: YouTube launch failed"; fi
   fi
   log "ON complete (ip=$ip)"
@@ -228,6 +228,10 @@ cmd_off() {
   stop_player
   local ip rc
   ip="$(resolve_tv_ip)"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    log "Cannot verify office TV identity; refusing power toggle"
+    return 1
+  fi
   if ! tv_api_reachable "$ip"; then
     log "TV not reachable at $ip; already off/unreachable"
     clear_mark
@@ -259,11 +263,12 @@ cmd_play() {
     log "WARN: YouTube launch failed; continuing"
   fi
 
-  TV_IP="$ip" python3 - <<'PY'
+  PYTHONPATH="$(cd "$(dirname "$0")" && pwd)${PYTHONPATH:+:$PYTHONPATH}" TV_IP="$ip" python3 - <<'PY'
 import asyncio, json, os, random, time, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 import yaml
+from office_playback import verify_progress, wait_for_playing
 from pyytlounge import EventListener, YtLoungeApi
 
 NS = "urn:dial-multiscreen-org:schemas:dial"
@@ -363,8 +368,7 @@ class Listener(EventListener):
         super().__init__()
         self.ready = asyncio.Event()
         self.seen = asyncio.Event()
-        self.confirm = ""
-        self.confirm_time = None
+        self.updates = asyncio.Queue()
     async def now_playing_changed(self, event):
         # Any now-playing event (even Stopped) means the Lounge session is live.
         self.ready.set()
@@ -373,11 +377,10 @@ class Listener(EventListener):
         state = getattr(event, "state", None)
         state_name = str(getattr(state, "name", state)).upper()
         video_id = str(getattr(event, "video_id", "") or "")
-        if state_name in ("PLAYING", "BUFFERING", "STARTING", "ADVERTISEMENT") and video_id == choice["id"]:
-            if not self.seen.is_set():
-                self.confirm = str(vars(event))
-                self.confirm_time = getattr(event, "current_time", None)
+        self.updates.put_nowait(event)
+        if state_name == "PLAYING" and video_id == choice["id"]:
             self.seen.set()
+
     async def playback_state_changed(self, event):
         self.ready.set()
 
@@ -404,7 +407,7 @@ async def main():
             log("play_video(%s) attempt %d -> %s" % (choice["id"], attempt + 1, ok))
             if ok:
                 try:
-                    await asyncio.wait_for(listener.seen.wait(), timeout=15)
+                    await asyncio.wait_for(wait_for_playing(api, listener.seen), timeout=25)
                     confirmed = True
                     break
                 except asyncio.TimeoutError:
@@ -412,17 +415,13 @@ async def main():
             await asyncio.sleep(3)
         if not confirmed:
             raise RuntimeError("play_video never confirmed after 3 attempts")
-        # Always seek, including to 0: YouTube often restores an old position.
-        log("seek to %ss -> %s" % (choice["start"], await api.seek_to(float(choice["start"]))))
-        log("playback confirmed: %s" % listener.confirm[:240])
-        if listener.confirm_time is not None and abs(float(listener.confirm_time) - choice["start"]) > 15:
-            log("resume at %.0fs overridden; re-seeking to %ss" % (float(listener.confirm_time), choice["start"]))
-            await api.seek_to(float(choice["start"]))
+        position = await verify_progress(api, listener.updates, choice["id"], choice["start"])
+        log("verified post-seek playback at %.1fs" % position)
         record_play(choice, history_path, keep_last)
         sub.cancel()
 
 try:
-    asyncio.run(asyncio.wait_for(main(), 90))
+    asyncio.run(asyncio.wait_for(main(), 150))
 except Exception as exc:
     log("PLAY FAILED: %s: %s" % (type(exc).__name__, str(exc)[:180]))
     raise SystemExit(1)
@@ -439,7 +438,27 @@ cmd_status() {
   echo "mac=$TV_MAC ip=$ip verified=$([ $rc -eq 0 ] && echo yes || echo no) reachable=$(tv_api_reachable "$ip" && echo yes || echo no) marker=$([ -f "$MARKER" ] && echo yes || echo no) player=$( [ -f "$PID_FILE" ] && echo pid:$(cat "$PID_FILE" 2>/dev/null) || echo no )"
 }
 
+# Scheduled wake and play share the switch. Manual and birthday power stay independent.
+if [[ "${1:-}" == play || "${1:-}" == scheduled-wake ]]; then
+  python3 - "${OFFICE_TV_DAILY_CONFIG:-/home/fs/homeauto/config/office-tv-daily.yaml}" <<'PYCONFIG'
+import sys
+import yaml
+with open(sys.argv[1]) as file:
+    cfg = yaml.safe_load(file)
+if cfg.get("enabled", True) is False:
+    sys.exit(3)
+if cfg.get("enabled", True) is not True or not cfg.get("videos"):
+    sys.exit("Invalid office schedule or empty video list")
+PYCONFIG
+  case $? in
+    0) ;;
+    3) log "office schedule disabled"; exit 0 ;;
+    *) log "invalid office schedule"; exit 2 ;;
+  esac
+fi
+
 case "${1:-}" in
+  scheduled-wake) cmd_on --mark ;;
   on) shift; cmd_on "$@" ;;
   off) shift; cmd_off "$@" ;;
   play) shift; cmd_play "$@" ;;

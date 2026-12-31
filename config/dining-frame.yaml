@@ -16,7 +16,7 @@ parent_id: ee75511ae395034b1e7e657707b15125
 
 include_item_types: [Video]
 include_extensions: [mp4, m4v, mov]   # Roku cannot direct-play .dv
-exclude_path_contains: [SafaSaeed]
+exclude_path_contains: [SafaSaeed, .iMovieProject/]
 max_duration_minutes: 15
 min_duration_seconds: 6           # minimum clip duration; skip shorter
 avoid_recent: 10
