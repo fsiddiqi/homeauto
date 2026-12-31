@@ -1,0 +1,69 @@
+{
+  "library": {
+    "status": {
+      "pending review": 441,
+      "duplicate or superseded": 78,
+      "verified playable": 55,
+      "broken or dependent": 318
+    },
+    "probe": {
+      "not_tested": 803,
+      "no_external_warning": 83,
+      "external_reference": 6
+    },
+    "decode": {
+      "not_tested": 824,
+      "complete": 62,
+      "decode_error": 6
+    },
+    "container": {
+      "dv": 477,
+      "mov,mp4,m4a,3gp,3g2,mj2": 87,
+      "null": 328
+    },
+    "count": 892,
+    "with_finish": 57,
+    "with_transcode_log": 19,
+    "playback": {
+      "finished": 162,
+      "end_time": 5,
+      "timeout": 7,
+      "user_stopped": 1,
+      "paused": 1
+    },
+    "identical_groups": 39,
+    "zero_bytes": 312,
+    "unavailable": 0,
+    "identical_items": 78
+  },
+  "eligible": {
+    "status": {
+      "verified playable": 55,
+      "pending review": 3,
+      "duplicate or superseded": 2
+    },
+    "probe": {
+      "no_external_warning": 60
+    },
+    "decode": {
+      "complete": 60
+    },
+    "container": {
+      "mov,mp4,m4a,3gp,3g2,mj2": 60
+    },
+    "count": 60,
+    "with_finish": 57,
+    "with_transcode_log": 18,
+    "playback": {
+      "finished": 162,
+      "end_time": 5,
+      "timeout": 1,
+      "user_stopped": 1,
+      "paused": 1
+    },
+    "identical_groups": 1,
+    "zero_bytes": 0,
+    "unavailable": 0,
+    "identical_items": 2
+  }
+}

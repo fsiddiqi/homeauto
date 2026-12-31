@@ -5,8 +5,8 @@
 - [x] Append the exclusion and compare before and after sets offline. Verify AC1.
 
 ## Phase 2 — Read-only inventory
-- [ ] Test pagination, missing metadata, inaccessible media and duplicate IDs.
-- [ ] Inventory the full parent and validate current candidates first. Inspect remaining items and report unresolved evidence. Verify AC2 and AC3.
+- [x] Test pagination, missing metadata, inaccessible media and duplicate IDs.
+- [x] Inventory the full parent and validate current candidates first. Inspect remaining items and report unresolved evidence. Verify AC2 and AC3.
 
 ## Phase 3 — Viewing catalogue
 - [ ] Review duplicate groups and preferred copies. Generate a private catalogue and proposed actions without changing source files.

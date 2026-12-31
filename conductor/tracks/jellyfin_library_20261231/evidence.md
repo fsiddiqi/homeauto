@@ -15,15 +15,17 @@ The two independent inspections agreed on all 892 Jellyfin IDs. [Machine-readabl
 
 ## Decode checkpoint
 
-At 10:55 Eastern 23 of 60 eligible files had passed software decoding. The comparison above excludes decode results. Full companion decode parity and seven live runs remain open.
+**60 of 60 frame candidates passed local FFmpeg decoding.** Of these, 55 had a prior logged finish and no exact duplicate, two form one duplicate pair, and three lack a recorded finish. Both extra long viewing copies passed. All six reference MOVs failed. The other 824 library records were not decoded. The source sizes, modification times and Jellyfin ID, path, runtime and ETag comparison remained stable. [Final aggregate report](audit-summary.json)
+
+This was a staged standalone run with two source-time-base retries. The independent hvid run covered inspection only. Full companion decode parity and seven live runs remain open.
 
 ## Reproduce on the server
 
-Run from ~/homeauto-dev. The private reports stay outside Git. The first command checks snapshot paths, sizes and modification times. The second verifies per-ID differences. The third reads the current run's atomic progress file.
+Run from ~/homeauto-dev. The private reports stay outside Git. The first command checks snapshot paths, sizes and modification times. The second verifies per-ID differences. The third reads the completed run's progress file.
 
 ```sh
 bash ~/hvid-dev/scripts/compare_snapshots.sh ~/homeauto-reports/hvid-comparison-v1/{before,after}.json
-python3 scripts/maintenance/jellyfin/compare_reports.py ~/homeauto-reports/jellyfin-20261231-inspection ~/homeauto-reports/hvid-comparison-v1/imported --inspect-only
+python3 scripts/maintenance/jellyfin/compare_reports.py ~/homeauto-reports/jellyfin-20261231-full ~/homeauto-reports/hvid-comparison-v1/imported --inspect-only
 python3 -c 'import json,collections,pathlib; d=json.loads((pathlib.Path.home()/"homeauto-audit-20261231/validation.json").read_text()); print(len(d),"/ 60",dict(collections.Counter(d.values())))'
 HVID_REPO=~/hvid-dev python3 -m unittest discover -s tests -v
 (cd ~/hvid-dev && python3 -m unittest discover -s tests -v)
