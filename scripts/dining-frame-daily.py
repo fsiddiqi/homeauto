@@ -941,6 +941,7 @@ def run_session(cfg, args, api_key, loop, end_dt, now):
             time.sleep(5)
             continue
 
+        log(f"Roku reported playback start for selected id={item.get('Id')}")
         record_play(item)
         reason, _ = monitor(end_dt)
         log(f"playback ended: {reason}")
@@ -956,7 +957,7 @@ def run_session(cfg, args, api_key, loop, end_dt, now):
             break
         if reason in ("tv_off", "user_left", "paused", "user_stopped"):
             backed_off = True
-            log("user took over; backing off for today")
+            log(f"backing off for today after Roku reported {reason}")
             break
 
         exclude.add(item.get("Id"))

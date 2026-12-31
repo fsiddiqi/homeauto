@@ -9,8 +9,8 @@
 - [x] Inventory the full parent and validate current candidates first. Inspect remaining items and report unresolved evidence. Verify AC2 and AC3.
 
 ## Phase 3 — Viewing catalogue
-- [ ] Review duplicate groups and preferred copies. Generate a private catalogue and proposed actions without changing source files.
-- [ ] Test selection against that catalogue in dry run, including missing, stale and empty inputs. Verify AC4.
+- [x] Review duplicate groups and preferred copies. Generate a private catalogue and proposed actions without changing source files.
+- [x] Test selection against that catalogue in dry run, including missing, stale and empty inputs. Verify AC4.
 - [ ] Enable the validated selector after review, document rollback and compare seven scheduled runs with baseline. Verify AC5.
 
 ## Companion repository parity
